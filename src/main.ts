@@ -12,15 +12,12 @@ import {
 } from "obsidian";
 
 // Local imports
-import { AppendPageModal } from "./dialogs/AppendPageModal";
 import { PageManagerModal } from "./dialogs/PageManagerModal";
 import { PdfPickerModal, embeddedPdfPaths } from "./dialogs/PdfPickerModal";
 import { SnapshotModal } from "./dialogs/SnapshotModal";
 import { SnapshotManager } from "./safety";
 import { getPdfInfo } from "./utils/pdfInfo";
 import { PDFCreatorModal } from "./dialogs/CreatorModal";
-import { ChooseDestModals } from "./dialogs/PathModals";
-import { TemplateSelectModal } from "./dialogs/TemplateSelectModal";
 import WelcomeModal from "./dialogs/WelcomeModal";
 import { NotePDFSettingsTab } from "./settings";
 import { DEFAULT_SETTINGS } from "./utils/constants";
@@ -34,10 +31,8 @@ import {
 	TemplateNotFoundError,
 } from "./utils/types";
 import {
-	appendAddPageButton,
 	appendAnnotateButton,
 	appendToolbarButton,
-	appendPageToPdf,
 	createBinaryFile,
 	fileExists,
 	getTemplatesFolder,
@@ -78,51 +73,33 @@ export default class NotePDF extends Plugin {
 			}),
 		);
 
+		// Commands, kept short. Ids are unchanged from upstream so hotkeys and
+		// the mobile toolbar (quick-create-embed) keep working.
+
 		this.addCommand({
-			id: "manage-pages",
-			name: "Manage pages of a PDF (add, delete, reorder)",
-			callback: () => this.pickPdf((file) => new PageManagerModal(this, file).open()),
+			id: "quick-create-embed",
+			name: "Insert note",
+			editorCallback: async (editor: Editor) => {
+				const filePath = await this.quickCreate();
+				editor.replaceSelection(`![[${filePath}]]`);
+			},
 		});
 
 		this.addCommand({
-			id: "show-history",
-			name: "Show backups of a PDF and restore one",
-			callback: () => this.pickPdf((file) => new SnapshotModal(this, file).open()),
-		});
-
-		this.addCommand({
-			id: "backup-now",
-			name: "Back up a PDF now",
-			callback: () =>
-				this.pickPdf(async (file) => {
-					const snap = await this.snapshots.snapshot(file, "manual");
-					if (snap) new Notice(`Backed up ${file.name}`);
-				}),
-		});
-
-		/** CREATE FROM MODAL */
-		this.addRibbonIcon("pencil", "Create empty handwritten note", async () => {
-			const path = await this.createPDFwithModal({ chooseDest: true });
-			await openCreatedFile(this.app, path, this.settings.openInNewTab);
-		});
-
-		this.addCommand({
-			id: "modal-create-open",
-			name: "Modal: Create and open an empty handwritten note",
-			callback: async () => {
-				const editor =
-					this.app.workspace.getActiveViewOfType(MarkdownView)?.editor;
-				const filePath = await this.createPDFwithModal({
-					chooseDest: true,
-					inEditor: !!editor,
-				});
-				await openCreatedFile(this.app, filePath, this.settings.openInNewTab);
+			id: "quick-create-embed-open",
+			name: "Insert note and start writing",
+			editorCallback: async (editor: Editor) => {
+				const filePath = await this.quickCreate();
+				editor.replaceSelection(`![[${filePath}]]`);
+				const pdfFile = this.app.vault.getAbstractFileByPath(filePath);
+				if (!(pdfFile instanceof TFile)) return;
+				await this.openEmbeddedExternal(pdfFile);
 			},
 		});
 
 		this.addCommand({
 			id: "modal-create-embed",
-			name: "Modal: Create and embed an empty handwritten note",
+			name: "Insert note with template, name and folder",
 			editorCallback: async (editor: Editor) => {
 				const filePath = await this.createPDFwithModal({
 					chooseDest: true,
@@ -132,83 +109,30 @@ export default class NotePDF extends Plugin {
 			},
 		});
 
-		/** QUICK CREATE FROM FAVORITE **/
-
 		this.addCommand({
-			id: "create-favorite",
-			name: "Create from favorite template",
+			id: "modal-create-open",
+			name: "New note in its own tab",
 			callback: async () => {
-				await this.quickCreate();
+				const filePath = await this.createPDFwithModal({ chooseDest: true });
+				await openCreatedFile(this.app, filePath, this.settings.openInNewTab);
 			},
 		});
 
 		this.addCommand({
-			id: "quick-create-embed",
-			name: "Create and embed from favorite template",
-			editorCallback: async (editor: Editor) => {
-				const filePath = await this.quickCreate();
-				editor.replaceSelection(`![[${filePath}]]`);
-			},
+			id: "manage-pages",
+			name: "Manage pages",
+			callback: () => this.pickPdf((file) => new PageManagerModal(this, file).open()),
 		});
 
 		this.addCommand({
-			id: "quick-create-embed-open",
-			name: "Create and embed and open from favorite template",
-			editorCallback: async (editor: Editor) => {
-				const filePath = await this.quickCreate();
-				// insert the path at the cursor
-
-				editor.replaceSelection(`![[${filePath}]]`);
-
-				// openCreatedFile(this.app, filePath);
-				// get TFile from path
-				const pdfFile = this.app.vault.getAbstractFileByPath(filePath);
-				if (!pdfFile) return;
-				await this.openEmbeddedExternal(pdfFile as TFile);
-			},
+			id: "show-history",
+			name: "Restore from backup",
+			callback: () => this.pickPdf((file) => new SnapshotModal(this, file).open()),
 		});
 
-		this.addCommand({
-			id: "quick-create-choose-dest",
-			name: "Quick create and choose destination from modal",
-			callback: async () => {
-				await this.quickCreateWithDest();
-			},
-		});
-
-		this.addCommand({
-			id: "quick-create-choose-dest-embed",
-			name: "Quick create and choose destination from modal and embed",
-			editorCallback: async (editor) => {
-				await this.quickCreateWithDest(editor);
-			},
-		});
-
-		/** ADD PAGE TO EXISTING PDF **/
-
-		this.addCommand({
-			id: "append-page-to-pdf",
-			name: "Add page to existing PDF",
-			callback: async () => {
-				const templatesFolder = await getTemplatesFolder(this);
-				new AppendPageModal(this, templatesFolder, async (result) => {
-					const templatePath = normalizePath(
-						`${templatesFolder}/${result.template}`,
-					);
-					try {
-						await appendPageToPdf(
-							this.app,
-							result.pdfPath,
-							templatePath,
-						);
-					} catch (error) {
-						console.error(error);
-						new Notice(
-							`Error adding page: ${error.message}`,
-						);
-					}
-				}).open();
-			},
+		this.addRibbonIcon("pencil", "New handwritten note", async () => {
+			const path = await this.createPDFwithModal({ chooseDest: true });
+			await openCreatedFile(this.app, path, this.settings.openInNewTab);
 		});
 
 		this.app.workspace.onLayoutReady(() => {
@@ -233,15 +157,6 @@ export default class NotePDF extends Plugin {
 
 	async saveSettings() {
 		await this.saveData(this.settings);
-	}
-
-	async quickCreateWithDest(editor?: Editor) {
-		new ChooseDestModals(this.app, async (result) => {
-			const dest = result.path;
-			const filePath = await this.quickCreate(dest);
-			if (editor) editor.replaceSelection(`![[${filePath}]]`);
-			await openCreatedFile(this.app, filePath, this.settings.openInNewTab);
-		}).open();
 	}
 
 	// PDF creation methods
@@ -384,27 +299,6 @@ export default class NotePDF extends Plugin {
 		appendToolbarButton(toolbar, "pdf-pages-button", "layout-grid", "Manage pages", () => {
 			new PageManagerModal(this, pdfFile).open();
 		});
-		appendAddPageButton(toolbar, async () => {
-			new TemplateSelectModal(this, async (templateName) => {
-				await this.appendTemplatePage(pdfFile, templateName);
-			}).open();
-		});
-	}
-
-	async appendTemplatePage(pdfFile: TFile, templateName: string) {
-		try {
-			const templatesFolder = await getTemplatesFolder(this);
-			const templatePath = normalizePath(`${templatesFolder}/${templateName}`);
-			if (!(await fileExists(this.app, templatePath))) {
-				new Notice(`Template file not found: ${templateName}`);
-				return;
-			}
-			await this.snapshots.snapshot(pdfFile, "before add page");
-			this.snapshots.markOwnWrite(pdfFile.path);
-			await appendPageToPdf(this.app, pdfFile.path, templatePath);
-		} catch (error) {
-			new Notice(`Error adding page: ${error.message}`);
-		}
 	}
 
 	async addAnnotateButtonPDF(view: View) {
