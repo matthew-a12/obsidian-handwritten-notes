@@ -538,6 +538,7 @@ export default class NotePDF extends Plugin {
 	 * every control and a label on each. Tap anywhere else to close it.
 	 */
 	buildCompactBar(embed: HTMLElement, pdfFile: TFile, view: MarkdownView) {
+		this.hidePathCaption(embed);
 		const existing = embed.querySelector(".hn-bar") as HTMLElement | null;
 		if (existing && existing.dataset.path === pdfFile.path) return;
 		existing?.remove();
@@ -589,6 +590,41 @@ export default class NotePDF extends Plugin {
 				this.closeAllBars();
 				embed.toggleClass("hn-active", open);
 			}, true);
+		}
+	}
+
+	/**
+	 * Obsidian on the ipad shows the pdf's path as a caption under the embed.
+	 * Find whatever holds just that text (an element or a bare text node)
+	 * and hide it, without touching anything that holds the pdf itself.
+	 */
+	hidePathCaption(embed: HTMLElement) {
+		const src = embed.getAttribute("src") ?? "";
+		const name = src.split("#")[0];
+		if (!name) return;
+		const matches = (text: string | null) => {
+			const t = (text ?? "").trim();
+			return t.length > 0 && (t === name || name.endsWith(t) || t.endsWith(name));
+		};
+		const walker = document.createTreeWalker(embed, NodeFilter.SHOW_TEXT);
+		const hits: Text[] = [];
+		while (walker.nextNode()) {
+			const node = walker.currentNode as Text;
+			if (matches(node.textContent)) hits.push(node);
+		}
+		for (const node of hits) {
+			const parent = node.parentElement;
+			if (!parent) continue;
+			if (parent.closest(".hn-bar")) continue;
+			if (parent === embed || parent.querySelector(".pdf-container, canvas, .page")) {
+				// bare text sitting next to the pdf, wrap it so it can be hidden
+				const span = document.createElement("span");
+				span.className = "hn-hidden-caption";
+				node.parentNode?.insertBefore(span, node);
+				span.appendChild(node);
+			} else {
+				parent.addClass("hn-hidden-caption");
+			}
 		}
 	}
 

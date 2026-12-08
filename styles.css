@@ -243,19 +243,7 @@
     background: transparent;
 }
 
-/* hide the file path caption obsidian puts under pdf embeds on mobile.
-   it can be a bare text node, so zero the font on the embed and restore it on our parts */
-.pdf-embed.hn-compact {
-    font-size: 0;
-}
-.pdf-embed.hn-compact > .pdf-container,
-.pdf-embed.hn-compact > .hn-bar {
-    font-size: var(--font-text-size);
-}
-.pdf-embed.hn-compact > :not(.pdf-container):not(.pdf-toolbar):not(.hn-bar) {
-    display: none !important;
-}
-.pdf-embed.hn-compact::before,
-.pdf-embed.hn-compact::after {
+/* caption elements found by the plugin (the file path obsidian shows under embeds) */
+.pdf-embed .hn-hidden-caption {
     display: none !important;
 }
