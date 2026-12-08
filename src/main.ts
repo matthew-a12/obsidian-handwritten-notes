@@ -16,7 +16,6 @@ import {
 } from "obsidian";
 
 // Local imports
-import { addBlankPageLikeLast, lastPageFull } from "./autopage";
 import { PDFCreatorModal } from "./dialogs/CreatorModal";
 import { PageManagerModal } from "./dialogs/PageManagerModal";
 import { PdfPickerModal, embeddedPdfPaths } from "./dialogs/PdfPickerModal";
@@ -56,8 +55,6 @@ export default class NotePDF extends Plugin {
 	private refreshTimer: number | null = null;
 	private isRefreshing = false;
 	private refreshQueued = false;
-	private afterSaveTimers: { [path: string]: number } = {};
-	private pendingAutoAdd = new Set<string>();
 
 	async quickCreate(dest?: string, editor?: Editor) {
 		const destFolder = dest ?? (await this.getDestFolder());
@@ -80,13 +77,12 @@ export default class NotePDF extends Plugin {
 		this.addSettingTab(new NotePDFSettingsTab(this.app, this));
 		this.snapshots = new SnapshotManager(this);
 
-		// watch every pdf save for missing pages, keep history going, and schedule auto-add
+		// watch every pdf save for missing pages and keep the history going
 		this.registerEvent(
 			this.app.vault.on("modify", (file) => {
 				if (file instanceof TFile && file.extension === "pdf") {
 					invalidatePdfInfo(file.path);
 					this.snapshots.onModify(file);
-					this.scheduleAfterSave(file);
 					this.scheduleRefresh(250);
 				}
 			}),
@@ -108,22 +104,6 @@ export default class NotePDF extends Plugin {
 				}, 1000);
 			}),
 		);
-
-		// Flush deferred auto-add-page checks once Obsidian regains focus (after Markup closes on iPad)
-		const onReturnToApp = () => {
-			if (document.visibilityState === "hidden") return;
-			if (this.pendingAutoAdd.size === 0) return;
-			const paths = Array.from(this.pendingAutoAdd);
-			this.pendingAutoAdd.clear();
-			for (const path of paths) {
-				const f = this.app.vault.getAbstractFileByPath(path);
-				if (f instanceof TFile && f.extension === "pdf") {
-					this.scheduleAutoAddTimer(f, 1200);
-				}
-			}
-		};
-		this.registerDomEvent(window, "focus", onReturnToApp);
-		this.registerDomEvent(document, "visibilitychange", onReturnToApp);
 
 		// Commands, kept short. Ids are unchanged from upstream so hotkeys and
 		// the mobile toolbar (quick-create-embed) keep working.
@@ -242,11 +222,6 @@ export default class NotePDF extends Plugin {
 			window.clearTimeout(this.refreshTimer);
 			this.refreshTimer = null;
 		}
-		for (const path in this.afterSaveTimers) {
-			window.clearTimeout(this.afterSaveTimers[path]);
-		}
-		this.afterSaveTimers = {};
-		this.pendingAutoAdd.clear();
 		this.snapshots?.cleanup();
 
 		// Remove injected toolbar buttons from open views
@@ -732,42 +707,6 @@ export default class NotePDF extends Plugin {
 		}
 		embed.addClass("hn-sized");
 		embed.style.setProperty("--hn-embed-height", `${px}px`);
-	}
-
-	// Defer auto-add-page until Obsidian is focused/visible so we never mutate a PDF
-	// while iPadOS Markup still has it open.
-	scheduleAfterSave(file: TFile) {
-		if (!this.settings.autoAddPage) return;
-		const when = this.snapshots.editedHere[file.path];
-		// only on the device that did the editing, so a synced copy doesn't also add pages
-		if (!when || Date.now() - when > 3 * 60 * 60 * 1000) return;
-
-		if (document.visibilityState === "hidden" || !document.hasFocus()) {
-			this.pendingAutoAdd.add(file.path);
-			return;
-		}
-		this.scheduleAutoAddTimer(file, 4000);
-	}
-
-	private scheduleAutoAddTimer(file: TFile, delayMs: number) {
-		window.clearTimeout(this.afterSaveTimers[file.path]);
-		this.afterSaveTimers[file.path] = window.setTimeout(() => {
-			delete this.afterSaveTimers[file.path];
-			this.afterSave(file).catch((error) => console.error("Handwritten notes:", error));
-		}, delayMs);
-	}
-
-	async afterSave(file: TFile) {
-		if (!this.settings.autoAddPage) return;
-		const info = await getPdfInfo(this.app, file);
-		if (!info) return;
-		if (lastPageFull(info, this.settings.autoAddThreshold)) {
-			await this.snapshots.snapshot(file, "before add page");
-			this.snapshots.markOwnWrite(file.path);
-			const pages = await addBlankPageLikeLast(this.app, file);
-			this.snapshots.autoAdded[file.path] = pages;
-			new Notice(`${file.basename}: last page was nearly full, added page ${pages}`);
-		}
 	}
 
 	// scroll an embed so the last written page is in view, once per version of the file

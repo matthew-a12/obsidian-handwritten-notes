@@ -139,25 +139,6 @@ export class NotePDFSettingsTab extends PluginSettingTab {
 	private writingSettings(): void {
 		const s = this.plugin.settings;
 		this.toggle(
-			"Add a page when the last one is full",
-			"After you finish writing and return to Obsidian, if your writing reaches near the bottom of the last page, add a blank page that matches it.",
-			() => s.autoAddPage,
-			(v) => (s.autoAddPage = v),
-		);
-		new Setting(this.containerEl)
-			.setName("How full counts as full")
-			.setDesc("How far down the last page your writing has to go, in percent.")
-			.addSlider((sl) =>
-				sl
-					.setLimits(50, 100, 5)
-					.setValue(Math.round(s.autoAddThreshold * 100))
-					.setDynamicTooltip()
-					.onChange(async (v) => {
-						s.autoAddThreshold = v / 100;
-						await this.plugin.saveSettings();
-					}),
-			);
-		this.toggle(
 			"Rename with the note",
 			"When you rename a note, rename the handwritten PDFs named after it.",
 			() => s.renameWithNote,

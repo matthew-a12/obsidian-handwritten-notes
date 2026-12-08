@@ -31,8 +31,6 @@ export interface PluginSettings {
 	scrollToLastPage: boolean;
 	compactToolbar: boolean;
 	// quality of life
-	autoAddPage: boolean;
-	autoAddThreshold: number; // 0 to 1, how full the last page must be
 	renameWithNote: boolean;
 }
 

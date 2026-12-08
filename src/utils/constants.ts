@@ -27,7 +27,5 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 	invertInDarkMode: false,
 	scrollToLastPage: true,
 	compactToolbar: true,
-	autoAddPage: true,
-	autoAddThreshold: 0.85,
 	renameWithNote: true,
 };
