@@ -8,26 +8,28 @@ import {
 	Plugin,
 	TFile,
 	type View,
-	normalizePath, parseLinktext, sanitizeHTMLToDom,
+	normalizePath,
+	parseLinktext,
+	sanitizeHTMLToDom,
 } from "obsidian";
 
 // Local imports
+import { addBlankPageLikeLast, lastPageFull } from "./autopage";
+import { PDFCreatorModal } from "./dialogs/CreatorModal";
 import { PageManagerModal } from "./dialogs/PageManagerModal";
 import { PdfPickerModal, embeddedPdfPaths } from "./dialogs/PdfPickerModal";
 import { SnapshotModal } from "./dialogs/SnapshotModal";
-import { SnapshotManager } from "./safety";
+import WelcomeModal from "./dialogs/WelcomeModal";
 import { renameEmbeddedPdfs, suggestName, uniquePdfPath } from "./naming";
 import { PaperModal } from "./paper";
-import { addBlankPageLikeLast, lastPageFull } from "./autopage";
-import { getPdfInfo } from "./utils/pdfInfo";
-import { PDFCreatorModal } from "./dialogs/CreatorModal";
-import WelcomeModal from "./dialogs/WelcomeModal";
+import { SnapshotManager } from "./safety";
 import { NotePDFSettingsTab } from "./settings";
 import { DEFAULT_SETTINGS } from "./utils/constants";
 import type {
 	AppWithDesktopInternalApi,
 	FileSystemAdapterWithInternalApi,
 } from "./utils/helpers";
+import { getPdfInfo, invalidatePdfInfo } from "./utils/pdfInfo";
 import {
 	FileExistsError,
 	type PluginSettings,
@@ -48,13 +50,21 @@ export default class NotePDF extends Plugin {
 	settings: PluginSettings;
 	snapshots: SnapshotManager;
 
+	private observer: MutationObserver | null = null;
+	private refreshTimer: number | null = null;
+	private isRefreshing = false;
+	private refreshQueued = false;
+	private afterSaveTimers: { [path: string]: number } = {};
+	private pendingAutoAdd = new Set<string>();
+
 	async quickCreate(dest?: string, editor?: Editor) {
 		const destFolder = dest ?? (await this.getDestFolder());
 		// "<note> - <heading>", numbered if it's taken
-		const fileName = uniquePdfPath(this.app, destFolder, suggestName(this.app, editor))
-			.split("/")
-			.pop()
-			?.replace(/\.pdf$/, "") ?? suggestName(this.app, editor);
+		const fileName =
+			uniquePdfPath(this.app, destFolder, suggestName(this.app, editor))
+				.split("/")
+				.pop()
+				?.replace(/\.pdf$/, "") ?? suggestName(this.app, editor);
 		return await this.createPDF(
 			fileName,
 			destFolder,
@@ -68,14 +78,50 @@ export default class NotePDF extends Plugin {
 		this.addSettingTab(new NotePDFSettingsTab(this.app, this));
 		this.snapshots = new SnapshotManager(this);
 
-		// watch every pdf save for missing pages and keep the history going
+		// watch every pdf save for missing pages, keep history going, and schedule auto-add
 		this.registerEvent(
 			this.app.vault.on("modify", (file) => {
 				if (file instanceof TFile && file.extension === "pdf") {
+					invalidatePdfInfo(file.path);
 					this.snapshots.onModify(file);
+					this.scheduleAfterSave(file);
+					this.scheduleRefresh(250);
 				}
 			}),
 		);
+
+		// keep backup folders attached when PDFs are renamed, and rename embedded PDFs when notes are renamed
+		this.registerEvent(
+			this.app.vault.on("rename", (file, oldPath) => {
+				if (file instanceof TFile && file.extension === "pdf") {
+					this.snapshots.onRename(oldPath, file.path);
+					return;
+				}
+				if (!this.settings.renameWithNote) return;
+				if (!(file instanceof TFile) || file.extension !== "md") return;
+				// give the metadata cache a moment to settle
+				window.setTimeout(async () => {
+					const n = await renameEmbeddedPdfs(this.app, file, oldPath);
+					if (n > 0) new Notice(`Renamed ${n} handwritten note${n > 1 ? "s" : ""} to match`);
+				}, 1000);
+			}),
+		);
+
+		// Flush deferred auto-add-page checks once Obsidian regains focus (after Markup closes on iPad)
+		const onReturnToApp = () => {
+			if (document.visibilityState === "hidden") return;
+			if (this.pendingAutoAdd.size === 0) return;
+			const paths = Array.from(this.pendingAutoAdd);
+			this.pendingAutoAdd.clear();
+			for (const path of paths) {
+				const f = this.app.vault.getAbstractFileByPath(path);
+				if (f instanceof TFile && f.extension === "pdf") {
+					this.scheduleAutoAddTimer(f, 1200);
+				}
+			}
+		};
+		this.registerDomEvent(window, "focus", onReturnToApp);
+		this.registerDomEvent(document, "visibilitychange", onReturnToApp);
 
 		// Commands, kept short. Ids are unchanged from upstream so hotkeys and
 		// the mobile toolbar (quick-create-embed) keep working.
@@ -84,8 +130,12 @@ export default class NotePDF extends Plugin {
 			id: "quick-create-embed",
 			name: "Insert note",
 			editorCallback: async (editor: Editor) => {
-				const filePath = await this.quickCreate(undefined, editor);
-				editor.replaceSelection(`![[${filePath}]]`);
+				try {
+					const filePath = await this.quickCreate(undefined, editor);
+					editor.replaceSelection(`![[${filePath}]]`);
+				} catch (error) {
+					console.error("Handwritten notes:", error);
+				}
 			},
 		});
 
@@ -93,11 +143,15 @@ export default class NotePDF extends Plugin {
 			id: "quick-create-embed-open",
 			name: "Insert note and start writing",
 			editorCallback: async (editor: Editor) => {
-				const filePath = await this.quickCreate(undefined, editor);
-				editor.replaceSelection(`![[${filePath}]]`);
-				const pdfFile = this.app.vault.getAbstractFileByPath(filePath);
-				if (!(pdfFile instanceof TFile)) return;
-				await this.openEmbeddedExternal(pdfFile);
+				try {
+					const filePath = await this.quickCreate(undefined, editor);
+					editor.replaceSelection(`![[${filePath}]]`);
+					const pdfFile = this.app.vault.getAbstractFileByPath(filePath);
+					if (!(pdfFile instanceof TFile)) return;
+					await this.openEmbeddedExternal(pdfFile);
+				} catch (error) {
+					console.error("Handwritten notes:", error);
+				}
 			},
 		});
 
@@ -110,7 +164,7 @@ export default class NotePDF extends Plugin {
 					inEditor: true,
 					editor,
 				});
-				editor.replaceSelection(`![[${filePath}]]`);
+				if (filePath) editor.replaceSelection(`![[${filePath}]]`);
 			},
 		});
 
@@ -119,29 +173,9 @@ export default class NotePDF extends Plugin {
 			name: "New note in its own tab",
 			callback: async () => {
 				const filePath = await this.createPDFwithModal({ chooseDest: true });
-				await openCreatedFile(this.app, filePath, this.settings.openInNewTab);
+				if (filePath) await openCreatedFile(this.app, filePath, this.settings.openInNewTab);
 			},
 		});
-
-		// after a save made from this device: add a page if the last one is full
-		this.registerEvent(
-			this.app.vault.on("modify", (file) => {
-				if (file instanceof TFile && file.extension === "pdf") this.scheduleAfterSave(file);
-			}),
-		);
-
-		// rename a note's handwritten pdfs along with it
-		this.registerEvent(
-			this.app.vault.on("rename", (file, oldPath) => {
-				if (!this.settings.renameWithNote) return;
-				if (!(file instanceof TFile) || file.extension !== "md") return;
-				// give the metadata cache a moment to settle
-				window.setTimeout(async () => {
-					const n = await renameEmbeddedPdfs(this.app, file, oldPath);
-					if (n > 0) new Notice(`Renamed ${n} handwritten note${n > 1 ? "s" : ""} to match`);
-				}, 1000);
-			}),
-		);
 
 		this.addCommand({
 			id: "make-paper",
@@ -163,21 +197,112 @@ export default class NotePDF extends Plugin {
 
 		this.addRibbonIcon("pencil", "New handwritten note", async () => {
 			const path = await this.createPDFwithModal({ chooseDest: true });
-			await openCreatedFile(this.app, path, this.settings.openInNewTab);
+			if (path) await openCreatedFile(this.app, path, this.settings.openInNewTab);
 		});
 
 		this.app.workspace.onLayoutReady(() => {
-			this.addAnnotateButton();
 			initTemplatesFolder(this);
-			this.registerInterval(
-				window.setInterval(this.addAnnotateButton.bind(this), 100),
-			);
+			this.scheduleRefresh(0);
+			this.setupEmbedObserver();
 		});
+
+		// Workspace events & resize trigger lightweight debounced embed refreshes
+		this.registerEvent(this.app.workspace.on("layout-change", () => this.scheduleRefresh(100)));
+		this.registerEvent(this.app.workspace.on("active-leaf-change", () => this.scheduleRefresh(100)));
+		this.registerEvent(this.app.workspace.on("file-open", () => this.scheduleRefresh(150)));
+		this.registerDomEvent(window, "resize", () => this.scheduleRefresh(200));
+
 		// Show welcome modal
 		if (this.settings.showWelcomeModal) {
 			new WelcomeModal(this.app, this).open();
 			this.settings.showWelcomeModal = false;
 			await this.saveSettings();
+		}
+	}
+
+	onunload() {
+		if (this.observer) {
+			this.observer.disconnect();
+			this.observer = null;
+		}
+		if (this.refreshTimer !== null) {
+			window.clearTimeout(this.refreshTimer);
+			this.refreshTimer = null;
+		}
+		for (const path in this.afterSaveTimers) {
+			window.clearTimeout(this.afterSaveTimers[path]);
+		}
+		this.afterSaveTimers = {};
+		this.pendingAutoAdd.clear();
+		this.snapshots?.cleanup();
+
+		// Remove injected toolbar buttons from open views
+		const selectors = [
+			".pdf-annotate-button",
+			".pdf-history-button",
+			".pdf-pages-button",
+			".pdf-collapse-button",
+			".pdf-name",
+		];
+		for (const sel of selectors) {
+			document.querySelectorAll(sel).forEach((el) => el.remove());
+		}
+	}
+
+	// Watch the workspace DOM for newly rendered PDF embeds/toolbars/pages instead of polling every 100ms
+	private setupEmbedObserver() {
+		if (this.observer) this.observer.disconnect();
+		const root = this.app.workspace.containerEl;
+		if (!root) return;
+		this.observer = new MutationObserver((mutations) => {
+			for (const m of mutations) {
+				if (m.type !== "childList" || m.addedNodes.length === 0) continue;
+				for (let i = 0; i < m.addedNodes.length; i++) {
+					const node = m.addedNodes[i];
+					if (!(node instanceof HTMLElement)) continue;
+					if (
+						node.classList.contains("pdf-embed") ||
+						node.classList.contains("pdf-toolbar") ||
+						node.classList.contains("pdf-toolbar-right") ||
+						node.classList.contains("page") ||
+						node.querySelector?.(".pdf-embed, .pdf-toolbar, .pdf-viewer .page")
+					) {
+						this.scheduleRefresh(120);
+						return;
+					}
+				}
+			}
+		});
+		this.observer.observe(root, { childList: true, subtree: true });
+	}
+
+	scheduleRefresh(delayMs = 120) {
+		if (this.refreshTimer !== null) window.clearTimeout(this.refreshTimer);
+		this.refreshTimer = window.setTimeout(() => {
+			this.refreshTimer = null;
+			this.runRefresh();
+		}, delayMs);
+	}
+
+	// Called by settings when embed display options change
+	refreshEmbeds() {
+		this.scheduleRefresh(50);
+	}
+
+	private async runRefresh() {
+		if (this.isRefreshing) {
+			this.refreshQueued = true;
+			return;
+		}
+		this.isRefreshing = true;
+		try {
+			await this.addAnnotateButton();
+		} finally {
+			this.isRefreshing = false;
+			if (this.refreshQueued) {
+				this.refreshQueued = false;
+				this.scheduleRefresh(100);
+			}
 		}
 	}
 
@@ -190,58 +315,52 @@ export default class NotePDF extends Plugin {
 		await this.saveData(this.settings);
 	}
 
-	// PDF creation methods
+	// PDF creation methods (returns null if the user cancels the modal)
 	async createPDFwithModal(options: {
 		chooseDest?: boolean;
 		inEditor?: boolean;
 		editor?: Editor;
-	}): Promise<string> {
+	}): Promise<string | null> {
 		const { chooseDest = false, inEditor = false } = options;
 		const templatesFolder = await getTemplatesFolder(this);
-		return new Promise<string>((resolve, reject) => {
+		return new Promise<string | null>((resolve) => {
 			const modal = new PDFCreatorModal(
 				this,
 				templatesFolder,
 				async (result) => {
-					console.debug("Creating:", result);
 					const destFolder = result.path ?? (await this.getDestFolder());
 					const destTFolder = this.app.vault.getAbstractFileByPath(normalizePath(destFolder));
-					console.debug("Destination folder:", destTFolder);
 					if (!destTFolder || destTFolder instanceof TFile) {
-						if (this.settings.createFolderIfNotExists) await this.app.vault.createFolder(destFolder);
-						else {
-							new Notice(sanitizeHTMLToDom(`<span class="error">Destination "<code>${destFolder}</code>" does not exist</span>`));
-							throw new Error("Destination folder does not exist");
+						if (this.settings.createFolderIfNotExists) {
+							await this.app.vault.createFolder(destFolder);
+						} else {
+							new Notice(
+								sanitizeHTMLToDom(
+									`<span class="error">Destination "<code>${destFolder}</code>" does not exist</span>`,
+								),
+							);
+							resolve(null);
+							return;
 						}
 					}
-					console.info("Creating PDF", result);
 					try {
 						const { template, name } = result;
 						const path = await this.createPDF(name, destFolder, template);
-						// Resolve the promise with the path when done
 						resolve(path);
 					} catch (error) {
-						// Reject the promise if any errors occur
-						reject(error);
 						console.error(error);
+						resolve(null);
 					}
 				},
 				chooseDest,
 				inEditor,
+				() => resolve(null),
 			);
 			modal.result.name = suggestName(this.app, options.editor);
 			modal.open();
 		});
 	}
 
-	/**
-	 * Asynchronously creates a PDF using a given template.
-	 *
-	 * @param name - Name of the PDF file to be created.
-	 * @param path - Directory path where the PDF will be stored.
-	 * @param templateName - Name of the template to be used for creating the PDF.
-	 * @returns Promise resolving to the file path of the created PDF.
-	 */
 	async createPDF(
 		name: string,
 		path: string,
@@ -249,7 +368,6 @@ export default class NotePDF extends Plugin {
 	): Promise<string> {
 		const filePath = normalizePath(`${path}/${name}.pdf`);
 
-		// check if the file already exists
 		if (this.app.vault.getAbstractFileByPath(filePath)) {
 			throw new FileExistsError("File already exists!");
 		}
@@ -267,18 +385,10 @@ export default class NotePDF extends Plugin {
 		return filePath;
 	}
 
-	/**
-	 * Returns the destination folder to be used for saving the PDF.
-	 *
-	 * If the setting for using relative paths is enabled, the destination folder will be the same as the current note.
-	 * Otherwise, the destination folder will be the template folder.
-	 * @returns File path of the destination folder to be used for saving the PDF.
-	 */
 	async getDestFolder(): Promise<string> {
 		const { app } = this;
 		if (this.settings.useRelativePaths) {
 			const parentPath = app.workspace.getActiveFile()?.parent?.path;
-			// maybe no file is open, for now just return the root
 			if (!parentPath) {
 				if (
 					this.settings.defaultPath.trim() === "" ||
@@ -289,16 +399,14 @@ export default class NotePDF extends Plugin {
 			}
 			return parentPath;
 		}
-		const defaultFolderPath = normalizePath(this.settings.defaultPath); // Check if the template folder exists
+		const defaultFolderPath = normalizePath(this.settings.defaultPath);
 		if (app.vault.getAbstractFileByPath(defaultFolderPath)) {
 			return defaultFolderPath;
 		}
-		// Create the template folder if it doesn't exist
 		await app.vault.createFolder(defaultFolderPath);
-		new Notice("Template folder not found. Creating folder.");
+		new Notice("Notes folder not found. Creating folder.");
 		return defaultFolderPath;
 	}
-
 
 	// pick a pdf, with the ones embedded in the open note at the top
 	pickPdf(onChoose: (file: TFile) => void) {
@@ -310,7 +418,7 @@ export default class NotePDF extends Plugin {
 		new PdfPickerModal(this.app, embeddedPdfPaths(this.app), onChoose).open();
 	}
 
-	// Annotation button methods, re-run every 100ms to catch newly rendered embeds
+	// Refresh buttons, sizing, and scrolling on all open markdown and PDF views
 	async addAnnotateButton() {
 		const markdownViews = this.app.workspace.getLeavesOfType("markdown");
 		for (const leaf of markdownViews) {
@@ -349,7 +457,6 @@ export default class NotePDF extends Plugin {
 
 	async addAnnotateButtonMarkdown(markdownView: MarkdownView) {
 		const markdownContainer = markdownView.containerEl;
-		// the note this embed lives in, for resolving relative links
 		const sourcePath =
 			markdownView.file?.path ?? this.app.workspace.getActiveFile()?.path ?? "";
 
@@ -357,8 +464,6 @@ export default class NotePDF extends Plugin {
 		for (const embed of Array.from(pdfEmbeds) as HTMLElement[]) {
 			const src = embed.getAttribute("src");
 			if (!src) continue;
-			// split "note.pdf#height=300" into the file and its options,
-			// the old code looked up the whole string so #height= broke the pen button
 			const { path: linkPath, subpath } = parseLinktext(src);
 			const options = parseEmbedOptions(subpath);
 			const pdfFile = this.app.metadataCache.getFirstLinkpathDest(linkPath, sourcePath);
@@ -368,7 +473,8 @@ export default class NotePDF extends Plugin {
 			if (!rightToolbar) continue;
 			this.addPdfButtons(rightToolbar, pdfFile);
 
-			const invert = options.invert || this.settings.invertInDarkMode;
+			const invert =
+				options.invert !== null ? options.invert : this.settings.invertInDarkMode;
 			embed.toggleClass("hn-invert", invert);
 			await this.sizeEmbed(embed, pdfFile, options);
 			await this.scrollToWriting(embed, pdfFile);
@@ -398,6 +504,7 @@ export default class NotePDF extends Plugin {
 					this.expandEmbed(embed, pdfContainer, leftToolbar, collapseButton);
 				}
 			});
+
 			// file name button that opens the pdf in a tab
 			const pdfNameButton = new ButtonComponent(rightToolbar);
 			pdfNameButton.buttonEl.addClasses(["pdf-page-numbers", "pdf-name", "clickable-icon"]);
@@ -414,23 +521,33 @@ export default class NotePDF extends Plugin {
 	/**
 	 * Set the embed's height. A #height= in the link always wins.
 	 * Otherwise use the setting: Obsidian's default, a fixed height,
-	 * or tall enough to show every page (up to a max).
+	 * fit to writing, or fit to all pages (up to maxFitHeight).
 	 */
 	async sizeEmbed(embed: HTMLElement, pdfFile: TFile, options: EmbedOptions) {
 		if (options.height) return; // obsidian already applied it
 		if (embed.classList.contains("pdf-embed-collapsed")) return;
 		const mode = this.settings.heightMode;
-		if (mode === "obsidian") return;
+		if (mode === "obsidian") {
+			if (embed.dataset.hnSized) {
+				embed.style.height = "";
+				delete embed.dataset.hnSized;
+			}
+			return;
+		}
 		if (mode === "fixed") {
+			const key = `fixed:${this.settings.fixedHeight}`;
+			if (embed.dataset.hnSized === key) return;
 			embed.style.height = `${this.settings.fixedHeight}px`;
+			embed.dataset.hnSized = key;
 			return;
 		}
 		const width = embed.clientWidth;
-		if (width === 0) return; // not laid out yet, try again next tick
+		if (width === 0) return; // not laid out yet
+		const key = `${mode}:${width}:${pdfFile.stat.mtime}:${this.settings.maxFitHeight}`;
+		if (embed.dataset.hnSized === key) return;
+
 		const info = await getPdfInfo(this.app, pdfFile);
 		if (!info) return;
-		const key = `${width}:${pdfFile.stat.mtime}:${this.settings.maxFitHeight}`;
-		if (embed.dataset.hnSized === key) return;
 		const toolbar = embed.querySelector(".pdf-toolbar") as HTMLElement | null;
 		const toolbarHeight = toolbar?.offsetHeight || 40;
 		// pdf.js fits pages to the width, minus a bit of padding, with a gap between pages
@@ -438,7 +555,6 @@ export default class NotePDF extends Plugin {
 		const gap = 12;
 		let total = toolbarHeight + info.pages * (pageHeight + gap) + gap;
 		if (mode === "written") {
-			// last page with anything on it
 			let last = -1;
 			for (let i = 0; i < info.written.length; i++) {
 				if (info.written[i] > 0) last = i;
@@ -447,7 +563,6 @@ export default class NotePDF extends Plugin {
 				// blank note, show the top third of the first page to write in
 				total = toolbarHeight + gap + pageHeight / 3;
 			} else {
-				// full pages before it, then that page down to the writing plus a little room
 				const room = 0.05;
 				const partial = Math.min(1, info.written[last] + room) * pageHeight;
 				total = toolbarHeight + gap + last * (pageHeight + gap) + partial;
@@ -458,24 +573,34 @@ export default class NotePDF extends Plugin {
 		embed.dataset.hnSized = key;
 	}
 
-	afterSaveTimers: { [path: string]: number } = {};
-
-	// wait for the editor to finish writing, then run afterSave once
+	// Defer auto-add-page until Obsidian is focused/visible so we never mutate a PDF
+	// while iPadOS Markup still has it open.
 	scheduleAfterSave(file: TFile) {
+		if (!this.settings.autoAddPage) return;
 		const when = this.snapshots.editedHere[file.path];
 		// only on the device that did the editing, so a synced copy doesn't also add pages
 		if (!when || Date.now() - when > 3 * 60 * 60 * 1000) return;
+
+		if (document.visibilityState === "hidden" || !document.hasFocus()) {
+			this.pendingAutoAdd.add(file.path);
+			return;
+		}
+		this.scheduleAutoAddTimer(file, 4000);
+	}
+
+	private scheduleAutoAddTimer(file: TFile, delayMs: number) {
 		window.clearTimeout(this.afterSaveTimers[file.path]);
 		this.afterSaveTimers[file.path] = window.setTimeout(() => {
 			delete this.afterSaveTimers[file.path];
 			this.afterSave(file).catch((error) => console.error("Handwritten notes:", error));
-		}, 4000);
+		}, delayMs);
 	}
 
 	async afterSave(file: TFile) {
+		if (!this.settings.autoAddPage) return;
 		const info = await getPdfInfo(this.app, file);
 		if (!info) return;
-		if (this.settings.autoAddPage && lastPageFull(info, this.settings.autoAddThreshold)) {
+		if (lastPageFull(info, this.settings.autoAddThreshold)) {
 			await this.snapshots.snapshot(file, "before add page");
 			this.snapshots.markOwnWrite(file.path);
 			const pages = await addBlankPageLikeLast(this.app, file);
@@ -500,9 +625,8 @@ export default class NotePDF extends Plugin {
 		const scroller = embed.querySelector(".pdf-viewer-container") as HTMLElement | null;
 		const pages = embed.querySelectorAll(".pdf-viewer .page");
 		const target = pages[last] as HTMLElement | undefined;
-		// pages aren't laid out yet, try again on the next tick
+		// pages aren't laid out yet; MutationObserver will re-trigger when pdf.js renders them
 		if (!scroller || !target || target.offsetHeight === 0) return;
-		// put the bottom of the writing near the bottom of the embed
 		const writingBottom = target.offsetTop + info.written[last] * target.offsetHeight;
 		scroller.scrollTop = Math.max(0, writingBottom - scroller.clientHeight + 40);
 		embed.dataset.hnScrolled = key;
@@ -550,19 +674,22 @@ export default class NotePDF extends Plugin {
 	}
 }
 
-// options after the # in an embed link, e.g. #height=300&invert
+// options after the # in an embed link, e.g. #height=300&invert or #noinvert
 interface EmbedOptions {
 	height: number | null;
-	invert: boolean;
+	invert: boolean | null; // null = inherit global setting
 }
 
 function parseEmbedOptions(subpath: string): EmbedOptions {
-	const options: EmbedOptions = { height: null, invert: false };
+	const options: EmbedOptions = { height: null, invert: null };
 	const raw = (subpath || "").replace(/^#/, "");
 	for (const part of raw.split(/[&#]/)) {
 		const [key, value] = part.split("=");
 		if (key === "height" && value) options.height = Number(value) || null;
-		if (key === "invert") options.invert = true;
+		if (key === "invert") {
+			options.invert = value === "0" || value === "false" ? false : true;
+		}
+		if (key === "noinvert") options.invert = false;
 	}
 	return options;
 }

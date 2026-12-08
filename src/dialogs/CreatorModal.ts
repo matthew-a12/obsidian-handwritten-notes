@@ -17,9 +17,11 @@ export class PDFCreatorModal extends Modal {
 	plugin: NotePDF;
 	favoriteTemplate: string;
 	onSubmitCallback: (result: NewNote) => void;
+	onCancelCallback?: () => void;
 	templatesFolder: string;
 	chooseDest = false;
 	inEditor = false;
+	private submitted = false;
 
 	constructor(
 		plugin: NotePDF,
@@ -27,16 +29,19 @@ export class PDFCreatorModal extends Modal {
 		onSubmit: (result: NewNote) => void,
 		chooseDest?: boolean,
 		inEditor?: boolean,
+		onCancel?: () => void,
 	) {
 		super(plugin.app);
 		this.onSubmitCallback = onSubmit;
+		this.onCancelCallback = onCancel;
 		this.manifest = plugin.manifest;
 		this.favoriteTemplate = plugin.settings.favoriteTemplate;
 		this.templatesFolder = templatesFolder;
-		this.chooseDest = chooseDest;
+		this.chooseDest = Boolean(chooseDest);
 		this.plugin = plugin;
-		this.inEditor = inEditor;
+		this.inEditor = Boolean(inEditor);
 	}
+
 	async onOpen() {
 		const { contentEl } = this;
 		this.setTitle("Create new note from template");
@@ -48,29 +53,32 @@ export class PDFCreatorModal extends Modal {
 			// on enter, submit the modal
 			text.inputEl.addEventListener("keydown", (e) => {
 				if (e.key === "Enter") {
-					this.close();
-					this.onSubmitCallback(this.result);
+					this.submit();
 				}
 			});
 		});
+
 		// TEMPLATE DROPDOWN
 		new Setting(contentEl).setName("Template").addDropdown(async (dropDown) => {
-			// read all files in the template folder
-			for (const filePath of (
-				await this.app.vault.adapter.list(this.templatesFolder)
-			).files) {
+			const files = (await this.app.vault.adapter.list(this.templatesFolder)).files;
+			const pdfNames: string[] = [];
+			for (const filePath of files) {
 				const fileName = filePath.split("/").pop();
-				if (!fileName) continue; // skip if the file is null
-				if (fileName.split(".")[1] !== "pdf") continue; // check if the file is a pdf
-
-				const name = // name should be the filename without the extension and capitalized
-					fileName?.split(".")[0]?.charAt(0).toUpperCase() +
-					fileName?.split(".")[0]?.slice(1);
-				dropDown.addOption(fileName, name);
+				if (!fileName || !/\.pdf$/i.test(fileName)) continue;
+				pdfNames.push(fileName);
 			}
-			// default value is the favorite template
-			dropDown.setValue(this.favoriteTemplate);
-			this.result.template = this.favoriteTemplate;
+			pdfNames.sort();
+			for (const fileName of pdfNames) {
+				const base = fileName.replace(/\.pdf$/i, "");
+				const label = base.charAt(0).toUpperCase() + base.slice(1);
+				dropDown.addOption(fileName, label);
+			}
+			const chosen =
+				pdfNames.indexOf(this.favoriteTemplate) >= 0
+					? this.favoriteTemplate
+					: (pdfNames[0] ?? this.favoriteTemplate);
+			dropDown.setValue(chosen);
+			this.result.template = chosen;
 			dropDown.onChange((value) => {
 				this.result.template = value;
 			});
@@ -81,12 +89,13 @@ export class PDFCreatorModal extends Modal {
 			this.result.path = this.inEditor
 				? await this.plugin.getDestFolder()
 				: this.plugin.settings.defaultPath;
-			let search: SearchComponent;
+			let search: SearchComponent | null = null;
 			new Setting(contentEl)
 				.setName("Destination")
 				.addSearch((cb) => {
+					search = cb;
 					cb.setPlaceholder("Choose a folder");
-					cb.setValue(this.result.path);
+					cb.setValue(this.result.path ?? "");
 					new ChooseDestinationSearch(cb.inputEl, this.app, (value) => {
 						this.result.path = value;
 					});
@@ -95,7 +104,7 @@ export class PDFCreatorModal extends Modal {
 					};
 					cb.onChange((value) => {
 						this.result.path = value;
-					})
+					});
 				})
 				.addExtraButton((btn) =>
 					btn
@@ -103,27 +112,35 @@ export class PDFCreatorModal extends Modal {
 						.setTooltip("Set to default")
 						.onClick(async () => {
 							this.result.path = this.plugin.settings.defaultPath;
-							search.setValue(this.result.path);
+							search?.setValue(this.result.path);
 						}),
 				);
 		}
-		// CLOSE BUTTON
+
+		// SUBMIT BUTTON
 		new Setting(contentEl).addButton((btn) =>
 			btn
 				.setButtonText("Submit")
 				.setCta()
-				.onClick(() => {
-					this.close();
-					this.result.path = !this.result.path || this.result.path.trim().length === 0
-							? undefined
-							: this.result.path;
-					this.onSubmitCallback(this.result);
-				}),
+				.onClick(() => this.submit()),
 		);
+	}
+
+	private submit() {
+		this.submitted = true;
+		this.close();
+		this.result.path =
+			!this.result.path || this.result.path.trim().length === 0
+				? undefined
+				: this.result.path;
+		this.onSubmitCallback(this.result);
 	}
 
 	onClose() {
 		const { contentEl } = this;
 		contentEl.empty();
+		if (!this.submitted && this.onCancelCallback) {
+			this.onCancelCallback();
+		}
 	}
 }

@@ -1,7 +1,7 @@
 import { type App, Notice, TFile, normalizePath } from "obsidian";
 import type NotePDF from "./main";
 import { SnapshotModal } from "./dialogs/SnapshotModal";
-import { type PdfInfo, getPdfInfo, pdfInfoFromBytes } from "./utils/pdfInfo";
+import { type PdfInfo, getPdfInfo, invalidatePdfInfo, pdfInfoFromBytes } from "./utils/pdfInfo";
 
 // one saved copy of a pdf
 export interface Snapshot {
@@ -57,10 +57,37 @@ export class SnapshotManager {
 	editedHere: { [path: string]: number } = {};
 	// page count right after we auto added a blank page
 	autoAdded: { [path: string]: number } = {};
+	// per-file debounce timers for external modifies
+	modifyTimers: { [path: string]: number } = {};
+	// per-file serial promise queue so concurrent saves don't race
+	locks: { [path: string]: Promise<void> } = {};
 
 	constructor(plugin: NotePDF) {
 		this.plugin = plugin;
 		this.app = plugin.app;
+	}
+
+	cleanup(): void {
+		for (const path in this.modifyTimers) {
+			window.clearTimeout(this.modifyTimers[path]);
+		}
+		this.modifyTimers = {};
+	}
+
+	// run async work for one file path one at a time
+	private serialize<T>(path: string, fn: () => Promise<T>): Promise<T> {
+		const key = normalizePath(path);
+		const prev = this.locks[key] ?? Promise.resolve();
+		let result!: T;
+		const next = prev
+			.catch(() => {})
+			.then(async () => {
+				result = await fn();
+			});
+		this.locks[key] = next.finally(() => {
+			if (this.locks[key] === next) delete this.locks[key];
+		});
+		return next.then(() => result);
 	}
 
 	get enabled(): boolean {
@@ -124,6 +151,10 @@ export class SnapshotManager {
 	 */
 	async snapshot(file: TFile, reason: string): Promise<Snapshot | null> {
 		if (!this.enabled) return null;
+		return this.serialize(file.path, () => this.snapshotUnlocked(file, reason));
+	}
+
+	private async snapshotUnlocked(file: TFile, reason: string): Promise<Snapshot | null> {
 		try {
 			const bytes = await this.app.vault.adapter.readBinary(file.path);
 			const info = await pdfInfoFromBytes(bytes).catch(() => null);
@@ -154,19 +185,149 @@ export class SnapshotManager {
 		}
 	}
 
-	// keep only the newest N snapshots of a pdf
-	async prune(pdfPath: string): Promise<void> {
+	// keep only the newest N snapshots of a pdf (and optional max age in days)
+	async prune(pdfPath: string, maxAgeDays?: number): Promise<number> {
 		const keep = Math.max(1, this.plugin.settings.snapshotsPerFile);
+		const days = maxAgeDays ?? this.plugin.settings.snapshotMaxAgeDays;
 		const all = await this.list(pdfPath);
-		for (const old of all.slice(keep)) {
-			await this.app.vault.adapter.remove(old.path);
+		const cutoff = days > 0 ? Date.now() - days * 86400 * 1000 : 0;
+		let removed = 0;
+		for (let i = 0; i < all.length; i++) {
+			const tooMany = i >= keep;
+			const tooOld = i >= 1 && cutoff > 0 && all[i].time > 0 && all[i].time < cutoff;
+			if (tooMany || tooOld) {
+				await this.app.vault.adapter.remove(all[i].path);
+				removed++;
+			}
+		}
+		return removed;
+	}
+
+	// follow pdf renames so backup history isn't orphaned
+	async onRename(oldPath: string, newPath: string): Promise<void> {
+		const oldNorm = normalizePath(oldPath);
+		const newNorm = normalizePath(newPath);
+		invalidatePdfInfo(oldNorm);
+		if (oldNorm === newNorm) return;
+
+		if (this.known[oldNorm]) {
+			this.known[newNorm] = this.known[oldNorm];
+			delete this.known[oldNorm];
+		}
+		if (this.hasBaseline[oldNorm]) {
+			this.hasBaseline[newNorm] = true;
+			delete this.hasBaseline[oldNorm];
+		}
+		if (this.editedHere[oldNorm]) {
+			this.editedHere[newNorm] = this.editedHere[oldNorm];
+			delete this.editedHere[oldNorm];
+		}
+		if (this.autoAdded[oldNorm] !== undefined) {
+			this.autoAdded[newNorm] = this.autoAdded[oldNorm];
+			delete this.autoAdded[oldNorm];
+		}
+		if (this.ownWrites[oldNorm]) {
+			this.ownWrites[newNorm] = this.ownWrites[oldNorm];
+			delete this.ownWrites[oldNorm];
+		}
+		if (this.modifyTimers[oldNorm]) {
+			window.clearTimeout(this.modifyTimers[oldNorm]);
+			delete this.modifyTimers[oldNorm];
+		}
+
+		const oldFolder = this.folderFor(oldNorm);
+		const newFolder = this.folderFor(newNorm);
+		if (oldFolder === newFolder) return;
+		try {
+			if (!(await this.app.vault.adapter.exists(oldFolder))) return;
+			await this.ensureFolder(newFolder);
+			const { files } = await this.app.vault.adapter.list(oldFolder);
+			for (const f of files) {
+				const name = f.split("/").pop();
+				if (!name) continue;
+				const dest = normalizePath(`${newFolder}/${name}`);
+				if (!(await this.app.vault.adapter.exists(dest))) {
+					await this.app.vault.adapter.rename(f, dest);
+				} else {
+					await this.app.vault.adapter.remove(f);
+				}
+			}
+			await this.app.vault.adapter.rmdir(oldFolder, true);
+		} catch (error) {
+			console.warn("Handwritten notes: could not move backups on rename", error);
+		}
+	}
+
+	// scan total backup storage on disk
+	async totalStorage(): Promise<{ files: number; bytes: number }> {
+		let files = 0;
+		let bytes = 0;
+		if (!(await this.app.vault.adapter.exists(this.root))) return { files, bytes };
+		const rootList = await this.app.vault.adapter.list(this.root);
+		for (const folder of rootList.folders) {
+			const sub = await this.app.vault.adapter.list(folder);
+			for (const f of sub.files) {
+				const stat = await this.app.vault.adapter.stat(f);
+				files++;
+				bytes += stat?.size ?? 0;
+			}
+		}
+		return { files, bytes };
+	}
+
+	// prune all backup folders according to snapshotsPerFile and optional maxAgeDays
+	async pruneAll(maxAgeDays?: number): Promise<number> {
+		if (!(await this.app.vault.adapter.exists(this.root))) return 0;
+		const rootList = await this.app.vault.adapter.list(this.root);
+		const keep = Math.max(1, this.plugin.settings.snapshotsPerFile);
+		const cutoff = maxAgeDays && maxAgeDays > 0 ? Date.now() - maxAgeDays * 86400 * 1000 : 0;
+		let removed = 0;
+		for (const folder of rootList.folders) {
+			const sub = await this.app.vault.adapter.list(folder);
+			const items: { path: string; time: number }[] = [];
+			for (const f of sub.files) {
+				const name = f.split("/").pop() ?? "";
+				const m = /^(\d{8}-\d{6}-\d{3})_p(\d+)_([a-z-]+)\.pdf$/.exec(name);
+				items.push({ path: f, time: m ? parseStamp(m[1]) : 0 });
+			}
+			items.sort((a, b) => b.time - a.time);
+			for (let i = 0; i < items.length; i++) {
+				const tooMany = i >= keep;
+				const tooOld = i >= 1 && cutoff > 0 && items[i].time > 0 && items[i].time < cutoff;
+				if (tooMany || tooOld) {
+					await this.app.vault.adapter.remove(items[i].path);
+					removed++;
+				}
+			}
+		}
+		return removed;
+	}
+
+	// delete every backup on this device
+	async clearAll(): Promise<void> {
+		if (!(await this.app.vault.adapter.exists(this.root))) return;
+		await this.app.vault.adapter.rmdir(this.root, true);
+		this.hasBaseline = {};
+	}
+
+	// true if snapshot bytes match the current pdf on disk
+	async matchesCurrent(file: TFile, snap: Snapshot): Promise<boolean> {
+		try {
+			if (file.stat.size !== snap.size) return false;
+			const [cur, old] = await Promise.all([
+				this.app.vault.adapter.readBinary(file.path),
+				this.app.vault.adapter.readBinary(snap.path),
+			]);
+			return sameBytes(cur, old);
+		} catch {
+			return false;
 		}
 	}
 
 	// make sure a pdf has a starting snapshot, so the first bad save can be undone
 	async ensureBaseline(file: TFile): Promise<void> {
 		if (!this.enabled || this.hasBaseline[file.path]) return;
-		this.hasBaseline[file.path] = true; // set early so the 100ms loop doesn't pile up
+		this.hasBaseline[file.path] = true; // set early so repeated triggers don't pile up
 		const existing = await this.list(file.path);
 		if (existing.length === 0) {
 			await this.snapshot(file, "first seen");
@@ -183,23 +344,36 @@ export class SnapshotManager {
 		this.markOwnWrite(file.path);
 		this.editedHere[file.path] = Date.now();
 		await this.app.vault.modifyBinary(file, bytes);
+		invalidatePdfInfo(file.path);
 		this.known[file.path] = await pdfInfoFromBytes(bytes);
 		new Notice(`Restored ${file.name} (${snap.pages} pages)`);
 	}
 
 	/**
-	 * Runs on every vault modify. Compares the new pdf to the last known
-	 * version, warns if pages vanished or the file shrank a lot, then
-	 * snapshots the new version so the history keeps up.
+	 * Debounced entry point for vault modify events. Coalesces rapid
+	 * multi-write bursts from iOS Markup / iCloud before inspecting the PDF.
 	 */
-	async onModify(file: TFile): Promise<void> {
+	onModify(file: TFile): void {
 		if (!this.enabled || file.extension !== "pdf") return;
-		if (!this.isTracked(file)) return;
+		const path = file.path;
+		window.clearTimeout(this.modifyTimers[path]);
+		this.modifyTimers[path] = window.setTimeout(() => {
+			delete this.modifyTimers[path];
+			this.serialize(path, () => this.handleModify(file)).catch((error) => {
+				console.error("Handwritten notes: onModify failed", error);
+			});
+		}, 700);
+	}
+
+	private async handleModify(file: TFile): Promise<void> {
+		if (!this.enabled || file.extension !== "pdf") return;
+		if (!(await this.isTracked(file))) return;
+		invalidatePdfInfo(file.path);
 
 		const own = this.ownWrites[file.path];
 		if (own && Date.now() - own < 5000) {
 			delete this.ownWrites[file.path];
-			await this.snapshot(file, "plugin edit");
+			await this.snapshotUnlocked(file, "plugin edit");
 			return;
 		}
 
@@ -228,14 +402,19 @@ export class SnapshotManager {
 				this.warn(file, `it shrank from ${kb(before.size)} to ${kb(after.size)}`, previous);
 			}
 		}
-		await this.snapshot(file, "after save");
+		await this.snapshotUnlocked(file, "after save");
 	}
 
-	// only watch pdfs in the handwritten notes folder or ones we've already snapshotted
-	isTracked(file: TFile): boolean {
+	// watch pdfs in the handwritten notes folder, ones seen this session, or ones
+	// that already have a backup folder from a previous session
+	async isTracked(file: TFile): Promise<boolean> {
 		if (this.hasBaseline[file.path]) return true;
 		const folder = normalizePath(this.plugin.settings.defaultPath).replace(/^\/+/, "");
 		if (folder && folder !== "/" && file.path.indexOf(`${folder}/`) === 0) return true;
+		if (await this.app.vault.adapter.exists(this.folderFor(file.path))) {
+			this.hasBaseline[file.path] = true;
+			return true;
+		}
 		return false;
 	}
 

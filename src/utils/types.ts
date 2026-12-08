@@ -9,7 +9,6 @@ export interface NewNote {
 
 export interface PluginSettings {
 	defaultPath: string;
-	assetUrl: string;
 	useRelativePaths: boolean;
 	showWelcomeModal: boolean;
 	collapseEmbeds: boolean;
@@ -22,6 +21,7 @@ export interface PluginSettings {
 	snapshotsEnabled: boolean;
 	snapshotFolder: string;
 	snapshotsPerFile: number;
+	snapshotMaxAgeDays: number; // 0 = keep by count only
 	warnOnLoss: boolean;
 	// embeds
 	heightMode: "obsidian" | "fixed" | "fit" | "written";

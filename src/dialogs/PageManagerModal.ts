@@ -33,10 +33,12 @@ export class PageManagerModal extends Modal {
 	chosenTemplate: string;
 	// rendered thumbnails as data urls, keyed "src:3" or "tpl:a4 ruled.pdf"
 	thumbs: { [key: string]: string } = {};
+	thumbPromises: { [key: string]: Promise<string | null> } = {};
 	pdfjs: any;
 	srcPdf: any; // pdf.js document of the original, for thumbnails
 	gridEl: HTMLElement;
 	dirty = false;
+	openedMtime = 0;
 
 	constructor(plugin: NotePDF, file: TFile) {
 		super(plugin.app);
@@ -52,6 +54,7 @@ export class PageManagerModal extends Modal {
 		contentEl.createEl("p", { text: "Loading pages...", cls: "hn-loading" });
 
 		try {
+			this.openedMtime = this.file.stat.mtime;
 			this.bytes = await this.app.vault.adapter.readBinary(this.file.path);
 			this.pdfjs = await loadPdfJs();
 			this.srcPdf = await this.pdfjs.getDocument({
@@ -112,13 +115,15 @@ export class PageManagerModal extends Modal {
 					.setCta()
 					.onClick(async () => {
 						btn.setDisabled(true);
-						await this.save();
+						const ok = await this.save();
+						if (!ok) btn.setDisabled(false);
 					}),
 			);
 	}
 
-	// draw all page tiles with their buttons
+	// draw all page tiles with their buttons, preserving scroll position
 	async renderGrid() {
+		const prevScroll = this.gridEl.scrollTop;
 		this.gridEl.empty();
 		for (let pos = 0; pos < this.items.length; pos++) {
 			const item = this.items[pos];
@@ -143,6 +148,7 @@ export class PageManagerModal extends Modal {
 			this.tileButton(bar, "plus", "Insert new page after", false, () => this.insertAfter(pos));
 			this.tileButton(bar, "trash-2", "Delete", this.items.length === 1, () => this.remove(pos));
 		}
+		this.gridEl.scrollTop = prevScroll;
 	}
 
 	tileButton(
@@ -187,37 +193,48 @@ export class PageManagerModal extends Modal {
 		this.items.splice(pos, 1);
 	}
 
-	// render a page to a small image, cached
+	// render a page to a small image, cached and deduplicated
 	async thumbFor(item: PageItem): Promise<string | null> {
 		const key = item.kind === "src" ? `src:${item.index}` : `tpl:${item.template}`;
 		if (this.thumbs[key]) return this.thumbs[key];
-		try {
-			let pdf = this.srcPdf;
-			let pageNumber = 1;
-			if (item.kind === "src") {
-				pageNumber = item.index + 1;
-			} else {
-				const bytes = await this.templateBytes(item.template);
-				pdf = await this.pdfjs.getDocument({ data: new Uint8Array(bytes.slice(0)) }).promise;
+		if (this.thumbPromises[key]) return this.thumbPromises[key];
+
+		const task = (async (): Promise<string | null> => {
+			let tplPdf: any = null;
+			try {
+				let pdf = this.srcPdf;
+				let pageNumber = 1;
+				if (item.kind === "src") {
+					pageNumber = item.index + 1;
+				} else {
+					const bytes = await this.templateBytes(item.template);
+					tplPdf = await this.pdfjs.getDocument({ data: new Uint8Array(bytes.slice(0)) }).promise;
+					pdf = tplPdf;
+				}
+				const page = await pdf.getPage(pageNumber);
+				const base = page.getViewport({ scale: 1 });
+				// render at 2x for sharp thumbnails on the ipad screen
+				const viewport = page.getViewport({ scale: (THUMB_WIDTH * 2) / base.width });
+				const canvas = document.createElement("canvas");
+				canvas.width = Math.ceil(viewport.width);
+				canvas.height = Math.ceil(viewport.height);
+				const ctx = canvas.getContext("2d");
+				if (!ctx) return null;
+				ctx.fillStyle = "#ffffff";
+				ctx.fillRect(0, 0, canvas.width, canvas.height);
+				await page.render({ canvasContext: ctx, viewport }).promise;
+				this.thumbs[key] = canvas.toDataURL("image/jpeg", 0.8);
+				return this.thumbs[key];
+			} catch (error) {
+				console.warn("Handwritten notes: thumbnail failed", error);
+				return null;
+			} finally {
+				if (tplPdf) tplPdf.destroy();
+				delete this.thumbPromises[key];
 			}
-			const page = await pdf.getPage(pageNumber);
-			const base = page.getViewport({ scale: 1 });
-			// render at 2x for sharp thumbnails on the ipad screen
-			const viewport = page.getViewport({ scale: (THUMB_WIDTH * 2) / base.width });
-			const canvas = document.createElement("canvas");
-			canvas.width = Math.ceil(viewport.width);
-			canvas.height = Math.ceil(viewport.height);
-			const ctx = canvas.getContext("2d");
-			if (!ctx) return null;
-			ctx.fillStyle = "#ffffff";
-			ctx.fillRect(0, 0, canvas.width, canvas.height);
-			await page.render({ canvasContext: ctx, viewport }).promise;
-			this.thumbs[key] = canvas.toDataURL("image/jpeg", 0.8);
-			return this.thumbs[key];
-		} catch (error) {
-			console.warn("Handwritten notes: thumbnail failed", error);
-			return null;
-		}
+		})();
+		this.thumbPromises[key] = task;
+		return task;
 	}
 
 	templateCache: { [name: string]: ArrayBuffer } = {};
@@ -233,10 +250,16 @@ export class PageManagerModal extends Modal {
 	}
 
 	// build the new pdf from the item list and write it over the old one
-	async save() {
+	async save(): Promise<boolean> {
 		if (!this.dirty) {
 			this.close();
-			return;
+			return true;
+		}
+		if (this.openedMtime && this.file.stat.mtime !== this.openedMtime) {
+			new Notice(
+				`${this.file.name} changed while Page Manager was open. Reopen Page Manager to avoid overwriting those changes.`,
+			);
+			return false;
 		}
 		try {
 			const src = await PDFDocument.load(this.bytes, { ignoreEncryption: true });
@@ -267,9 +290,11 @@ export class PageManagerModal extends Modal {
 			await this.app.vault.modifyBinary(this.file, newBytes);
 			new Notice(`Saved ${this.items.length} pages in ${this.file.name}`);
 			this.close();
+			return true;
 		} catch (error) {
 			console.error(error);
 			new Notice(`Couldn't save pages: ${error.message}`);
+			return false;
 		}
 	}
 

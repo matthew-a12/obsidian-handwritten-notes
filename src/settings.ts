@@ -2,6 +2,8 @@
 import {
 	type App,
 	MarkdownRenderer,
+	Notice,
+	Platform,
 	PluginSettingTab,
 	Setting,
 	normalizePath,
@@ -18,6 +20,11 @@ import type { AppWithDesktopInternalApi } from "./utils/helpers";
 import type NotePDF from "./main";
 import { PaperModal } from "./paper";
 import { getTemplatesFolder, initTemplatesFolder } from "./utils/utils";
+
+function formatBytes(bytes: number): string {
+	if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+	return `${Math.round(bytes / 1024)} KB`;
+}
 
 export class NotePDFSettingsTab extends PluginSettingTab {
 	private readonly plugin: NotePDF;
@@ -42,24 +49,25 @@ export class NotePDFSettingsTab extends PluginSettingTab {
 		this.writingSettings();
 		// SAFETY NET
 		new Setting(modal).setName("Backups").setHeading();
-		this.backupSettings();
+		await this.backupSettings();
 		// Generate new note
 		new Setting(modal).setName("Creation").setHeading();
 		this.createRelativePathToggle();
 		this.createDefaultPathTextInput();
 		this.createFolderIfNotExists();
-		// Settings heading
 		// TEMPLATES
 		await this.createTemplatesSection();
 		this.createTemplateFolderPath();
 		await this.createSettingWithOptions();
 	}
-	
+
 	private embedSettings(): void {
 		const s = this.plugin.settings;
 		new Setting(this.containerEl)
 			.setName("Embed height")
-			.setDesc("A #height= in the link always wins. Fit to writing stops just below the last thing you wrote (scroll for the rest). Fit to pages shows every page. Both stop at the max height below.")
+			.setDesc(
+				"A #height= in the link always wins. Fit to writing stops just below the last thing you wrote (scroll for the rest). Fit to pages shows every page. Both stop at the max height below.",
+			)
 			.addDropdown((dd) =>
 				dd
 					.addOption("obsidian", "Obsidian default")
@@ -70,30 +78,63 @@ export class NotePDFSettingsTab extends PluginSettingTab {
 					.onChange(async (value) => {
 						s.heightMode = value as typeof s.heightMode;
 						await this.plugin.saveSettings();
+						this.plugin.refreshEmbeds();
 						await this.display();
 					}),
 			);
 		if (s.heightMode === "fixed") {
-			this.numberSetting("Fixed height (px)", "", () => s.fixedHeight, (v) => (s.fixedHeight = v));
+			this.numberSetting(
+				"Fixed height (px)",
+				"",
+				() => s.fixedHeight,
+				(v) => {
+					s.fixedHeight = v;
+					this.plugin.refreshEmbeds();
+				},
+			);
 		}
 		if (s.heightMode === "fit" || s.heightMode === "written") {
-			this.numberSetting("Max height (px)", "", () => s.maxFitHeight, (v) => (s.maxFitHeight = v));
+			this.numberSetting(
+				"Max height (px)",
+				"",
+				() => s.maxFitHeight,
+				(v) => {
+					s.maxFitHeight = v;
+					this.plugin.refreshEmbeds();
+				},
+			);
 		}
-		this.toggle("Scroll to your writing", "If an embed can't show everything, scroll it so your latest writing is in view.", () => s.scrollToLastPage, (v) => (s.scrollToLastPage = v));
+		this.toggle(
+			"Scroll to your writing",
+			"If an embed can't show everything, scroll it so your latest writing is in view.",
+			() => s.scrollToLastPage,
+			(v) => {
+				s.scrollToLastPage = v;
+				this.plugin.refreshEmbeds();
+			},
+		);
 		new Setting(this.containerEl)
 			.setName("Invert in dark mode")
-			.setDesc("Invert every handwritten embed in dark mode so black ink on white shows as light ink on dark. Colours keep roughly the same hue. Add #invert to a single embed link to do just that one.")
+			.setDesc(
+				"Invert every handwritten embed in dark mode so black ink on white blends into the dark theme. Add #invert or #noinvert to a single embed link to override.",
+			)
 			.addToggle((t) =>
 				t.setValue(s.invertInDarkMode).onChange(async (v) => {
 					s.invertInDarkMode = v;
 					await this.plugin.saveSettings();
+					this.plugin.refreshEmbeds();
 				}),
 			);
 	}
 
 	private writingSettings(): void {
 		const s = this.plugin.settings;
-		this.toggle("Add a page when the last one is full", "After you save, if your writing reaches near the bottom of the last page, add a blank page that matches it.", () => s.autoAddPage, (v) => (s.autoAddPage = v));
+		this.toggle(
+			"Add a page when the last one is full",
+			"After you finish writing and return to Obsidian, if your writing reaches near the bottom of the last page, add a blank page that matches it.",
+			() => s.autoAddPage,
+			(v) => (s.autoAddPage = v),
+		);
 		new Setting(this.containerEl)
 			.setName("How full counts as full")
 			.setDesc("How far down the last page your writing has to go, in percent.")
@@ -107,11 +148,18 @@ export class NotePDFSettingsTab extends PluginSettingTab {
 						await this.plugin.saveSettings();
 					}),
 			);
-		this.toggle("Rename with the note", "When you rename a note, rename the handwritten PDFs named after it.", () => s.renameWithNote, (v) => (s.renameWithNote = v));
+		this.toggle(
+			"Rename with the note",
+			"When you rename a note, rename the handwritten PDFs named after it.",
+			() => s.renameWithNote,
+			(v) => (s.renameWithNote = v),
+		);
 		new Setting(this.containerEl)
 			.setName("Make paper")
 			.setDesc("Ruled, dot or square paper in any spacing, saved to your templates.")
-			.addButton((b) => b.setButtonText("Make paper").onClick(() => new PaperModal(this.plugin).open()));
+			.addButton((b) =>
+				b.setButtonText("Make paper").onClick(() => new PaperModal(this.plugin).open()),
+			);
 	}
 
 	private toggle(name: string, desc: string, get: () => boolean, set: (v: boolean) => void): void {
@@ -126,11 +174,13 @@ export class NotePDFSettingsTab extends PluginSettingTab {
 			);
 	}
 
-	private backupSettings(): void {
+	private async backupSettings(): Promise<void> {
 		const s = this.plugin.settings;
 		new Setting(this.containerEl)
 			.setName("Back up handwritten notes")
-			.setDesc(`Copies a PDF before you open it to write, before page edits, and after every save. Kept on this device in the hidden folder below, so they don't sync.`)
+			.setDesc(
+				"Copies a PDF before you open it to write, before page edits, and after every save. Kept on this device in the hidden folder below, so they don't sync.",
+			)
 			.addToggle((t) =>
 				t.setValue(s.snapshotsEnabled).onChange(async (v) => {
 					s.snapshotsEnabled = v;
@@ -139,14 +189,34 @@ export class NotePDFSettingsTab extends PluginSettingTab {
 			);
 		new Setting(this.containerEl)
 			.setName("Warn when pages go missing")
-			.setDesc("After a save, if the PDF lost pages or shrank a lot, show a notice with a restore button.")
+			.setDesc(
+				"After a save, if the PDF lost pages or shrank a lot, show a notice with a restore button.",
+			)
 			.addToggle((t) =>
 				t.setValue(s.warnOnLoss).onChange(async (v) => {
 					s.warnOnLoss = v;
 					await this.plugin.saveSettings();
 				}),
 			);
-		this.numberSetting("Backups kept per PDF", "Oldest ones are deleted past this.", () => s.snapshotsPerFile, (v) => (s.snapshotsPerFile = v));
+		this.numberSetting(
+			"Backups kept per PDF",
+			"Oldest ones are deleted past this.",
+			() => s.snapshotsPerFile,
+			(v) => (s.snapshotsPerFile = v),
+		);
+		new Setting(this.containerEl)
+			.setName("Max backup age (days)")
+			.setDesc("Delete backups older than this (always keeps at least 1 per PDF). Set 0 to keep forever.")
+			.addText((text) => {
+				text.inputEl.type = "number";
+				text.inputEl.min = "0";
+				text.setValue(String(s.snapshotMaxAgeDays)).onChange(async (value) => {
+					const n = Number(value);
+					if (!Number.isFinite(n) || n < 0) return;
+					s.snapshotMaxAgeDays = Math.round(n);
+					await this.plugin.saveSettings();
+				});
+			});
 		new Setting(this.containerEl)
 			.setName("Backup folder")
 			.setDesc("Starts with a dot so Obsidian hides it and sync skips it.")
@@ -156,9 +226,57 @@ export class NotePDFSettingsTab extends PluginSettingTab {
 					await this.plugin.saveSettings();
 				}),
 			);
+
+		// Storage summary & maintenance buttons
+		const storageSetting = new Setting(this.containerEl)
+			.setName("Local backup storage")
+			.setDesc("Calculating...");
+		let confirmClear = false;
+		storageSetting
+			.addButton((btn) =>
+				btn.setButtonText("Prune now").onClick(async () => {
+					const removed = await this.plugin.snapshots.pruneAll(s.snapshotMaxAgeDays);
+					new Notice(
+						removed > 0
+							? `Removed ${removed} old backup${removed === 1 ? "" : "s"}`
+							: "No backups needed pruning",
+					);
+					await this.display();
+				}),
+			)
+			.addButton((btn) =>
+				btn
+					.setButtonText("Clear all")
+					.setWarning()
+					.onClick(async () => {
+						if (!confirmClear) {
+							confirmClear = true;
+							btn.setButtonText("Confirm clear?");
+							return;
+						}
+						await this.plugin.snapshots.clearAll();
+						new Notice("Cleared all local handwritten note backups");
+						await this.display();
+					}),
+			);
+		this.plugin.snapshots
+			.totalStorage()
+			.then(({ files, bytes }) => {
+				storageSetting.setDesc(
+					files === 0
+						? "No backups stored on this device."
+						: `${files} backup${files === 1 ? "" : "s"} (${formatBytes(bytes)}) on this device.`,
+				);
+			})
+			.catch(() => storageSetting.setDesc("Couldn't read backup folder size."));
 	}
 
-	private numberSetting(name: string, desc: string, get: () => number, set: (v: number) => void): void {
+	private numberSetting(
+		name: string,
+		desc: string,
+		get: () => number,
+		set: (v: number) => void,
+	): void {
 		new Setting(this.containerEl)
 			.setName(name)
 			.setDesc(desc)
@@ -176,7 +294,9 @@ export class NotePDFSettingsTab extends PluginSettingTab {
 	private createFolderIfNotExists(): void {
 		new Setting(this.containerEl)
 			.setName("Create folder if not exists")
-			.setDesc("Create the folder if it does not exist when choosing destination outside of default path/relative path.")
+			.setDesc(
+				"Create the folder if it does not exist when choosing destination outside of default path/relative path.",
+			)
 			.addToggle((toggle) =>
 				toggle
 					.setValue(this.plugin.settings.createFolderIfNotExists)
@@ -200,6 +320,7 @@ export class NotePDFSettingsTab extends PluginSettingTab {
 					}),
 			);
 	}
+
 	private createRelativePathToggle(): void {
 		new Setting(this.containerEl)
 			.setName("Use relative path")
@@ -233,7 +354,6 @@ export class NotePDFSettingsTab extends PluginSettingTab {
 	}
 
 	private async createTemplatesSection(): Promise<void> {
-		// add a div
 		const titleEl = new Setting(this.containerEl)
 			.setName("Templates")
 			.setHeading();
@@ -250,7 +370,6 @@ export class NotePDFSettingsTab extends PluginSettingTab {
 	}
 
 	private createTemplateFolderPath(): void {
-		// Whether the templates should be stored in a custom folder
 		new Setting(this.containerEl)
 			.setName("Store templates in a custom folder")
 			.setDesc(
@@ -260,10 +379,9 @@ export class NotePDFSettingsTab extends PluginSettingTab {
 				toggle
 					.setValue(this.plugin.settings.templatesAtCustom)
 					.onChange(async (value) => {
-						!value // If the value is false, set the path to the default path
-							? // biome-ignore lint/suspicious/noAssignInExpressions: <explanation>
-								(this.plugin.settings.templatesPath = DEFAULT_TEMPLATE_DIR)
-							: null;
+						if (!value) {
+							this.plugin.settings.templatesPath = DEFAULT_TEMPLATE_DIR;
+						}
 						this.plugin.settings.templatesAtCustom = value;
 						await this.plugin.saveSettings();
 						await initTemplatesFolder(this.plugin);
@@ -271,7 +389,6 @@ export class NotePDFSettingsTab extends PluginSettingTab {
 					}),
 			);
 		if (!this.plugin.settings.templatesAtCustom) return;
-		// Folder relative to the plugin
 		new Setting(this.containerEl)
 			.setName("Templates folder")
 			.setDesc("Path to the templates folder.")
@@ -284,32 +401,32 @@ export class NotePDFSettingsTab extends PluginSettingTab {
 						await this.plugin.saveSettings();
 					}),
 			);
-		// Dividing line
 	}
 
 	private createFolderButton(title: Setting): void {
-		// div for the buttons
 		title.addExtraButton((button) => {
 			button
 				.setIcon("sync")
 				.setTooltip("Reload templates")
 				.onClick(async () => {
-					await initTemplatesFolder(this.plugin); // Reload default template just in case
+					await initTemplatesFolder(this.plugin);
 					await this.display();
 				});
 		});
-		title.addExtraButton((button) => {
-			button
-				.setIcon("folder")
-				.setTooltip("Open templates folder in the explorer")
-				.onClick(async () => {
-					await (this.app as AppWithDesktopInternalApi).showInFolder(
-						normalizePath(
-							`${await getTemplatesFolder(this.plugin)}/${DEFAULT_TEMPLATE}`,
-						),
-					);
-				});
-		});
+		if (Platform.isDesktop) {
+			title.addExtraButton((button) => {
+				button
+					.setIcon("folder")
+					.setTooltip("Open templates folder in the explorer")
+					.onClick(async () => {
+						await (this.app as AppWithDesktopInternalApi).showInFolder(
+							normalizePath(
+								`${await getTemplatesFolder(this.plugin)}/${DEFAULT_TEMPLATE}`,
+							),
+						);
+					});
+			});
+		}
 	}
 
 	private async createSettingWithOptions(): Promise<void> {
@@ -325,15 +442,16 @@ export class NotePDFSettingsTab extends PluginSettingTab {
 		const scrollContainer = containerEl.createDiv();
 		scrollContainer.addClass("settings-scroll-container");
 
-		// Show also templates in the templates folder
 		const templatePath = await getTemplatesFolder(this.plugin);
 		const templates = await this.app.vault.adapter.list(templatePath);
-		// iterate over the templates and show them
-		for (const filePath of templates.files) {
+		const pdfFiles = templates.files
+			.filter((p) => /\.pdf$/i.test(p))
+			.sort();
+		for (const filePath of pdfFiles) {
 			const fileName = filePath.split("/").pop();
-			// fileName without extension and capitalized
+			if (!fileName) continue;
 			const title = fileName
-				?.split(".")[0]
+				.replace(/\.pdf$/i, "")
 				.replace(/-/g, " ")
 				.replace(/\w\S*/g, (w) => w.replace(/^\w/, (c) => c.toUpperCase()));
 			const setting = new Setting(scrollContainer)
@@ -341,7 +459,6 @@ export class NotePDFSettingsTab extends PluginSettingTab {
 				.setDesc(fileName);
 
 			this.favoriteButton(setting, fileName);
-			// Delete button and lock for default template
 			this.deleteButton(setting, filePath, fileName);
 		}
 	}
@@ -351,9 +468,7 @@ export class NotePDFSettingsTab extends PluginSettingTab {
 		filePath: string,
 		fileName: string,
 	): void {
-		// Default file cant be deleted
 		if (fileName === DEFAULT_TEMPLATE) {
-			// Add a lock icon
 			setting.addButton((button) =>
 				button
 					.setIcon("lock")
@@ -368,12 +483,12 @@ export class NotePDFSettingsTab extends PluginSettingTab {
 					.setTooltip("Delete template")
 					.setClass("settings-button")
 					.onClick(async () => {
-						// Check if the template is the favorite template
-						if (this.isDefaultTemplate(fileName))
+						if (this.isDefaultTemplate(fileName)) {
 							this.plugin.settings.favoriteTemplate = DEFAULT_TEMPLATE;
+							await this.plugin.saveSettings();
+						}
 						try {
 							await this.app.vault.adapter.remove(filePath);
-							//console.log(`Deleted asset: ${filePath}`);
 							await this.display();
 						} catch (err) {
 							console.error(`Error deleting asset ${filePath}:`, err);
@@ -415,11 +530,9 @@ export class NotePDFSettingsTab extends PluginSettingTab {
 				.setTooltip("Favorite template")
 				.setClass("settings-button")
 				.onClick(async () => {
-					// if the template is not favorite, make it favorite else do nothing
 					if (this.isDefaultTemplate(fileName)) return;
 					this.plugin.settings.favoriteTemplate = fileName;
 					await this.plugin.saveSettings();
-					// refresh the settings tab
 					await this.display();
 				}),
 		);

@@ -1,26 +1,27 @@
-
 .pdf-annotate-button {
     float: right;
-    /* padding: 0px 6px;
-    box-shadow: none !important;
-    float: right;
-    color: var(--text-faint); */
 }
 .pdf-collapse-button {
     float: left;
-    /* padding: 0px 6px;
-    box-shadow: none !important;
-    float: right;
-    color: var(--text-faint); */
 }
 
 .pdf-name {
     text-decoration: underline;
-    display: inline-block; /* or block, depending on your requirements */
+    display: inline-block;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
     min-width: 50px;
+}
+
+/* Touch-friendly toolbar targets on iPad / mobile */
+.is-mobile .pdf-toolbar-right .pdf-annotate-button,
+.is-mobile .pdf-toolbar-right .pdf-history-button,
+.is-mobile .pdf-toolbar-right .pdf-pages-button,
+.is-mobile .pdf-toolbar-right .pdf-collapse-button {
+    min-width: 34px;
+    min-height: 34px;
+    padding: 6px;
 }
 
 .settings-button {
@@ -36,8 +37,6 @@
     max-width: 300px;
     margin: 0 auto;
     display: block;
-    margin-left: auto;
-    margin-right: auto;
 }
 
 .pdf-embed-collapsed {
@@ -45,16 +44,23 @@
     min-height: min-content;
 }
 .pdf-container-collapsed {
-    display:none !important;
+    display: none !important;
 }
-.pdf-toolbar-left-collapsed {
-    /* visibility: hidden !important;
-    position: absolute !important;
-    height: 41px; */
-}
-/* dark mode invert for handwritten embeds, hue-rotate keeps colours roughly the same */
+
+/* Dark mode invert for handwritten embeds:
+ * invert(0.92) + mix-blend-mode: lighten blends white paper into Obsidian's dark
+ * background instead of rendering a stark pure-black box, while hue-rotate keeps ink hues. */
 .theme-dark .hn-invert .pdf-viewer .page {
-    filter: invert(1) hue-rotate(180deg);
+    filter: invert(0.92) hue-rotate(180deg);
+    mix-blend-mode: lighten;
+}
+
+.hn-hidden {
+    display: none !important;
+}
+
+.hn-input-invalid {
+    border-color: var(--text-error) !important;
 }
 
 /* buttons inside the loss warning notice */
@@ -62,6 +68,57 @@
     display: flex;
     gap: 8px;
     margin-top: 8px;
+}
+
+/* paper maker live preview */
+.hn-paper-preview-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    margin: 12px 0;
+}
+.hn-paper-preview {
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 4px;
+    box-shadow: var(--shadow-s);
+}
+
+/* snapshot history modal */
+.hn-snapshot-current .setting-item-name {
+    color: var(--text-accent);
+}
+.hn-snapshot-preview {
+    margin-bottom: 12px;
+}
+.hn-snapshot-preview-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 8px;
+    font-size: var(--font-ui-small);
+    color: var(--text-muted);
+}
+.hn-snapshot-preview-strip {
+    display: flex;
+    gap: 10px;
+    overflow-x: auto;
+    padding: 6px 2px;
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 6px;
+    background: var(--background-secondary);
+}
+.hn-snapshot-preview-tile {
+    flex: 0 0 auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+}
+.hn-snapshot-preview-tile img {
+    width: 140px;
+    background: white;
+    border-radius: 3px;
 }
 
 /* page manager */

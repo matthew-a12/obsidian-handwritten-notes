@@ -10,9 +10,9 @@ import { type PdfInfo, toArrayBuffer } from "./utils/pdfInfo";
 export async function addBlankPageLikeLast(app: App, file: TFile): Promise<number> {
 	const bytes = await app.vault.adapter.readBinary(file.path);
 	const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
-	const copySource = await PDFDocument.load(bytes, { ignoreEncryption: true });
 	const last = doc.getPageCount() - 1;
-	const [page] = await doc.copyPages(copySource, [last]);
+	if (last < 0) return 0;
+	const [page] = await doc.copyPages(doc, [last]);
 	page.node.delete(PDFName.of("Annots"));
 	doc.addPage(page);
 	await app.vault.modifyBinary(file, toArrayBuffer(await doc.save()));
