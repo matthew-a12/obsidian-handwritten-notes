@@ -212,6 +212,12 @@ export default class NotePDF extends Plugin {
 		this.registerEvent(this.app.workspace.on("active-leaf-change", () => this.scheduleRefresh(100)));
 		this.registerEvent(this.app.workspace.on("file-open", () => this.scheduleRefresh(150)));
 		this.registerDomEvent(window, "resize", () => this.scheduleRefresh(200));
+		// a pdf saved from markup should resize its embeds right away
+		this.registerEvent(
+			this.app.vault.on("modify", (file) => {
+				if (file instanceof TFile && file.extension === "pdf") this.scheduleRefresh(600);
+			}),
+		);
 
 		// Show welcome modal
 		if (this.settings.showWelcomeModal) {
@@ -495,6 +501,7 @@ export default class NotePDF extends Plugin {
 			const invert =
 				options.invert !== null ? options.invert : this.settings.invertInDarkMode;
 			embed.toggleClass("hn-invert", invert);
+			embed.toggleClass("hn-compact", this.settings.compactToolbar);
 			await this.sizeEmbed(embed, pdfFile, options);
 			await this.scrollToWriting(embed, pdfFile);
 			await this.snapshots.ensureBaseline(pdfFile);
@@ -537,7 +544,7 @@ export default class NotePDF extends Plugin {
 		const mode = this.settings.heightMode;
 		if (mode === "obsidian") {
 			if (embed.dataset.hnSized) {
-				embed.style.height = "";
+				this.setEmbedHeight(embed, null);
 				delete embed.dataset.hnSized;
 			}
 			return;
@@ -545,19 +552,24 @@ export default class NotePDF extends Plugin {
 		if (mode === "fixed") {
 			const key = `fixed:${this.settings.fixedHeight}`;
 			if (embed.dataset.hnSized === key) return;
-			embed.style.height = `${this.settings.fixedHeight}px`;
+			this.setEmbedHeight(embed, this.settings.fixedHeight);
 			embed.dataset.hnSized = key;
 			return;
 		}
 		const width = embed.clientWidth;
-		if (width === 0) return; // not laid out yet
+		if (width === 0) {
+			// not laid out yet, look again shortly
+			this.scheduleRefresh(300);
+			return;
+		}
 		const key = `${mode}:${width}:${pdfFile.stat.mtime}:${this.settings.maxFitHeight}`;
 		if (embed.dataset.hnSized === key) return;
 
 		const info = await getPdfInfo(this.app, pdfFile);
 		if (!info) return;
+		// the compact toolbar floats over the page, so it takes no height
 		const toolbar = embed.querySelector(".pdf-toolbar") as HTMLElement | null;
-		const toolbarHeight = toolbar?.offsetHeight || 40;
+		const toolbarHeight = this.settings.compactToolbar ? 0 : toolbar?.offsetHeight || 40;
 		// pdf.js fits pages to the width, minus a bit of padding, with a gap between pages
 		const pageHeight = (width - 20) * info.ratio;
 		const gap = 12;
@@ -577,8 +589,23 @@ export default class NotePDF extends Plugin {
 			}
 		}
 		const height = Math.max(150, Math.min(total, this.settings.maxFitHeight));
-		embed.style.height = `${Math.round(height)}px`;
+		this.setEmbedHeight(embed, Math.round(height));
 		embed.dataset.hnSized = key;
+	}
+
+	/**
+	 * Obsidian's own css and code also set the embed height (on mobile it
+	 * won), so set it through a css variable with an !important rule.
+	 * null hands control back to Obsidian.
+	 */
+	setEmbedHeight(embed: HTMLElement, px: number | null) {
+		if (px === null) {
+			embed.removeClass("hn-sized");
+			embed.style.removeProperty("--hn-embed-height");
+			return;
+		}
+		embed.addClass("hn-sized");
+		embed.style.setProperty("--hn-embed-height", `${px}px`);
 	}
 
 	// Defer auto-add-page until Obsidian is focused/visible so we never mutate a PDF

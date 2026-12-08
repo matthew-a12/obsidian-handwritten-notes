@@ -29,6 +29,7 @@ export interface PluginSettings {
 	maxFitHeight: number;
 	invertInDarkMode: boolean;
 	scrollToLastPage: boolean;
+	compactToolbar: boolean;
 	// quality of life
 	autoAddPage: boolean;
 	autoAddThreshold: number; // 0 to 1, how full the last page must be

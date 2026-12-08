@@ -162,8 +162,51 @@
     padding: 4px;
 }
 
-/* live preview puts its own edit button in the top right corner of embeds,
-   keep our buttons clear of it */
-.cm-embed-block .pdf-embed .pdf-toolbar {
-    padding-right: 36px;
+/* embed height set by the plugin, wins over obsidian's own sizing */
+.pdf-embed.hn-sized:not(.pdf-embed-collapsed) {
+    height: var(--hn-embed-height) !important;
+    max-height: none !important;
+}
+
+/* compact toolbar: no grey forehead, just a small floating pill of our buttons */
+.pdf-embed.hn-compact {
+    position: relative;
+}
+.pdf-embed.hn-compact .pdf-toolbar {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    z-index: 5;
+    height: auto;
+    min-height: 0;
+    padding: 2px;
+    border: none;
+    border-radius: 8px;
+    background: var(--background-primary);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15);
+}
+/* clear of live preview's own edit button in the corner */
+.cm-embed-block .pdf-embed.hn-compact .pdf-toolbar {
+    right: 44px;
+}
+.pdf-embed.hn-compact .pdf-toolbar > *:not(.pdf-toolbar-right),
+.pdf-embed.hn-compact .pdf-toolbar-right > *:not(.pdf-annotate-button):not(.pdf-more-button):not(.pdf-collapse-button) {
+    display: none !important;
+}
+.pdf-embed.hn-compact .pdf-toolbar-right {
+    display: flex;
+    gap: 2px;
+}
+.pdf-embed.hn-compact .pdf-toolbar-right .clickable-icon {
+    float: none;
+}
+/* collapsed, the pill becomes a slim bar so the embed still has a size */
+.pdf-embed.hn-compact.pdf-embed-collapsed .pdf-toolbar {
+    position: static;
+    box-shadow: none;
+    background: transparent;
+    justify-content: flex-end;
+}
+.pdf-embed.hn-compact .pdf-container {
+    height: 100%;
 }

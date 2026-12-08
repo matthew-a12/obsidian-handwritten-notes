@@ -105,6 +105,15 @@ export class NotePDFSettingsTab extends PluginSettingTab {
 			);
 		}
 		this.toggle(
+			"Compact toolbar",
+			"Hide Obsidian's PDF toolbar on embeds and float just the pen, menu and collapse buttons in the corner.",
+			() => s.compactToolbar,
+			(v) => {
+				s.compactToolbar = v;
+				this.plugin.refreshEmbeds();
+			},
+		);
+		this.toggle(
 			"Scroll to your writing",
 			"If an embed can't show everything, scroll it so your latest writing is in view.",
 			() => s.scrollToLastPage,

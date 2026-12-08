@@ -26,6 +26,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 	maxFitHeight: 1600,
 	invertInDarkMode: false,
 	scrollToLastPage: true,
+	compactToolbar: true,
 	autoAddPage: true,
 	autoAddThreshold: 0.85,
 	renameWithNote: true,
