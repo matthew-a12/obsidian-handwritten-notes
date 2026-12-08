@@ -52,3 +52,56 @@
     position: absolute !important;
     height: 41px; */
 }
+/* dark mode invert for handwritten embeds, hue-rotate keeps colours roughly the same */
+.theme-dark .hn-invert .pdf-viewer .page {
+    filter: invert(1) hue-rotate(180deg);
+}
+
+/* buttons inside the loss warning notice */
+.hn-notice-buttons {
+    display: flex;
+    gap: 8px;
+    margin-top: 8px;
+}
+
+/* page manager */
+.hn-pages-modal {
+    width: min(900px, 95vw);
+}
+.hn-page-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    max-height: 60vh;
+    overflow-y: auto;
+    padding: 4px;
+}
+.hn-page-tile {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    padding: 6px;
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 6px;
+}
+.hn-page-tile.hn-page-new {
+    border-style: dashed;
+}
+.hn-page-thumb {
+    background: white;
+    min-height: 80px;
+}
+.hn-page-label {
+    font-size: var(--font-ui-small);
+    color: var(--text-muted);
+    max-width: 160px;
+    text-align: center;
+}
+.hn-page-buttons {
+    display: flex;
+    gap: 2px;
+}
+.hn-page-buttons button {
+    padding: 4px;
+}

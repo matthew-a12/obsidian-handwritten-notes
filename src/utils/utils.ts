@@ -259,3 +259,27 @@ export async function appendPageToPdf(
 		throw error;
 	}
 }
+
+/**
+ * Adds an icon button to a pdf toolbar once, identified by its class.
+ */
+export function appendToolbarButton(
+	toolbar: HTMLElement,
+	cls: string,
+	icon: string,
+	tooltip: string,
+	onClick: () => void | Promise<void>,
+): void {
+	if (toolbar.querySelector(`.${cls}`)) return;
+	const button = new ButtonComponent(toolbar).setIcon(icon);
+	button.setTooltip(tooltip);
+	button.setClass(cls);
+	button.setClass("clickable-icon");
+	button.onClick(async () => {
+		try {
+			await onClick();
+		} catch (error) {
+			console.error(`Handwritten notes: ${tooltip} failed`, error);
+		}
+	});
+}

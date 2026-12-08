@@ -1,5 +1,10 @@
 # Obsidian Handwritten Notes Plugin
 
+> **This fork** adds a safety net, page tools and better embeds on top of upstream:
+> - **Backups**: every PDF is copied before you open it to write, before page edits and after every save, into a hidden `.handwritten-notes-history` folder (local only, not synced). If a save drops pages or shrinks the file a lot, a notice offers to restore the previous version. The history button on each embed lists backups with a restore button.
+> - **Manage pages**: the grid button opens thumbnails of every page to add from a template, duplicate, delete and reorder, without inserting pages in Markup (which loses pages on iOS 26).
+> - **Embeds**: `#height=` no longer breaks the pen button. Default height can be Obsidian's, fixed, or fit to all pages. `#invert` on a link, or a setting, inverts embeds in dark mode.
+
 A plugin to seamlessly integrate stylus-based handwritten notes directly into your Obsidian vault. Designed for efficient note-taking with long-term compatibility through PDF-based storage. [File Over App](https://github.com/FBarrca/obsidian-handwritten-notes/blob/master/README.md#-manifesto-file-over-app)
 
 > 💡 Unlike the [Excalidraw plugin](https://github.com/zsviczian/obsidian-excalidraw-plugin), this plugin supports **long stylus-based notes** without performance issues.

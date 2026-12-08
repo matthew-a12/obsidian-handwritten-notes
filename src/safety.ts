@@ -1,0 +1,270 @@
+import { type App, Notice, TFile, normalizePath } from "obsidian";
+import type NotePDF from "./main";
+import { SnapshotModal } from "./dialogs/SnapshotModal";
+import { type PdfInfo, getPdfInfo, pdfInfoFromBytes } from "./utils/pdfInfo";
+
+// one saved copy of a pdf
+export interface Snapshot {
+	path: string; // where the snapshot file lives
+	time: number; // when it was taken, ms
+	pages: number;
+	size: number;
+	reason: string; // why it was taken, e.g. "before edit"
+}
+
+// pad a number with zeros, padStart isn't in our es2015 lib
+function pad(n: number, width: number): string {
+	let s = String(n);
+	while (s.length < width) s = `0${s}`;
+	return s;
+}
+
+// filesystem safe timestamp, sorts in time order
+function stamp(d: Date): string {
+	return `${d.getFullYear()}${pad(d.getMonth() + 1, 2)}${pad(d.getDate(), 2)}-${pad(d.getHours(), 2)}${pad(d.getMinutes(), 2)}${pad(d.getSeconds(), 2)}-${pad(d.getMilliseconds(), 3)}`;
+}
+
+// reverse of stamp(), returns 0 if the name doesn't match
+function parseStamp(s: string): number {
+	const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})-(\d{3})/.exec(s);
+	if (!m) return 0;
+	return new Date(
+		Number(m[1]),
+		Number(m[2]) - 1,
+		Number(m[3]),
+		Number(m[4]),
+		Number(m[5]),
+		Number(m[6]),
+		Number(m[7]),
+	).getTime();
+}
+
+/**
+ * Keeps a rolling history of every handwritten pdf, so a bad save from
+ * Markup, Preview or a sync can be undone. Snapshots live in a hidden
+ * folder at the vault root, so they stay on this device and don't sync.
+ */
+export class SnapshotManager {
+	plugin: NotePDF;
+	app: App;
+	// last known good state of each pdf we've seen this session
+	known: { [path: string]: PdfInfo } = {};
+	// files we just wrote ourselves, so our own saves don't trigger warnings
+	ownWrites: { [path: string]: number } = {};
+	// files that already have at least one snapshot
+	hasBaseline: { [path: string]: boolean } = {};
+
+	constructor(plugin: NotePDF) {
+		this.plugin = plugin;
+		this.app = plugin.app;
+	}
+
+	get enabled(): boolean {
+		return this.plugin.settings.snapshotsEnabled;
+	}
+
+	get root(): string {
+		return normalizePath(this.plugin.settings.snapshotFolder);
+	}
+
+	// folder holding the snapshots of one pdf
+	folderFor(pdfPath: string): string {
+		const key = normalizePath(pdfPath).replace(/\//g, "__");
+		return normalizePath(`${this.root}/${key}`);
+	}
+
+	// make a folder and its parents through the adapter (works for hidden folders)
+	async ensureFolder(path: string): Promise<void> {
+		const parts = normalizePath(path).split("/");
+		let current = "";
+		for (const part of parts) {
+			current = current ? `${current}/${part}` : part;
+			if (!(await this.app.vault.adapter.exists(current))) {
+				await this.app.vault.adapter.mkdir(current);
+			}
+		}
+	}
+
+	// call before we change a pdf ourselves, so the change isn't flagged
+	markOwnWrite(path: string): void {
+		this.ownWrites[normalizePath(path)] = Date.now();
+	}
+
+	// list snapshots of a pdf, newest first
+	async list(pdfPath: string): Promise<Snapshot[]> {
+		const folder = this.folderFor(pdfPath);
+		if (!(await this.app.vault.adapter.exists(folder))) return [];
+		const { files } = await this.app.vault.adapter.list(folder);
+		const snapshots: Snapshot[] = [];
+		for (const file of files) {
+			const name = file.split("/").pop() ?? "";
+			// name looks like 20261208-101500-123_p3_before-edit.pdf
+			const m = /^(\d{8}-\d{6}-\d{3})_p(\d+)_([a-z-]+)\.pdf$/.exec(name);
+			if (!m) continue;
+			const stat = await this.app.vault.adapter.stat(file);
+			snapshots.push({
+				path: file,
+				time: parseStamp(m[1]),
+				pages: Number(m[2]),
+				size: stat?.size ?? 0,
+				reason: m[3].replace(/-/g, " "),
+			});
+		}
+		snapshots.sort((a, b) => b.time - a.time);
+		return snapshots;
+	}
+
+	/**
+	 * Save a copy of the pdf as it is right now.
+	 * Skips it if the newest snapshot is byte for byte the same.
+	 */
+	async snapshot(file: TFile, reason: string): Promise<Snapshot | null> {
+		if (!this.enabled) return null;
+		try {
+			const bytes = await this.app.vault.adapter.readBinary(file.path);
+			const info = await pdfInfoFromBytes(bytes).catch(() => null);
+			const existing = await this.list(file.path);
+			if (existing.length > 0 && existing[0].size === bytes.byteLength) {
+				const last = await this.app.vault.adapter.readBinary(existing[0].path);
+				if (sameBytes(last, bytes)) {
+					this.hasBaseline[file.path] = true;
+					if (info) this.known[file.path] = info;
+					return existing[0];
+				}
+			}
+			const folder = this.folderFor(file.path);
+			await this.ensureFolder(folder);
+			const pages = info ? info.pages : 0;
+			const slug = reason.toLowerCase().replace(/[^a-z]+/g, "-").replace(/^-|-$/g, "");
+			const name = `${stamp(new Date())}_p${pages}_${slug || "copy"}.pdf`;
+			const path = normalizePath(`${folder}/${name}`);
+			await this.app.vault.adapter.writeBinary(path, bytes);
+			this.hasBaseline[file.path] = true;
+			if (info) this.known[file.path] = info;
+			await this.prune(file.path);
+			return { path, time: Date.now(), pages, size: bytes.byteLength, reason };
+		} catch (error) {
+			console.error("Handwritten notes: snapshot failed", error);
+			new Notice(`Couldn't back up ${file.name} before editing: ${error.message}`);
+			return null;
+		}
+	}
+
+	// keep only the newest N snapshots of a pdf
+	async prune(pdfPath: string): Promise<void> {
+		const keep = Math.max(1, this.plugin.settings.snapshotsPerFile);
+		const all = await this.list(pdfPath);
+		for (const old of all.slice(keep)) {
+			await this.app.vault.adapter.remove(old.path);
+		}
+	}
+
+	// make sure a pdf has a starting snapshot, so the first bad save can be undone
+	async ensureBaseline(file: TFile): Promise<void> {
+		if (!this.enabled || this.hasBaseline[file.path]) return;
+		this.hasBaseline[file.path] = true; // set early so the 100ms loop doesn't pile up
+		const existing = await this.list(file.path);
+		if (existing.length === 0) {
+			await this.snapshot(file, "first seen");
+		} else {
+			const info = await getPdfInfo(this.app, file);
+			if (info && !this.known[file.path]) this.known[file.path] = info;
+		}
+	}
+
+	// put a snapshot back, after saving the current version so this can be undone too
+	async restore(file: TFile, snap: Snapshot): Promise<void> {
+		await this.snapshot(file, "before restore");
+		const bytes = await this.app.vault.adapter.readBinary(snap.path);
+		this.markOwnWrite(file.path);
+		await this.app.vault.modifyBinary(file, bytes);
+		this.known[file.path] = await pdfInfoFromBytes(bytes);
+		new Notice(`Restored ${file.name} (${snap.pages} pages)`);
+	}
+
+	/**
+	 * Runs on every vault modify. Compares the new pdf to the last known
+	 * version, warns if pages vanished or the file shrank a lot, then
+	 * snapshots the new version so the history keeps up.
+	 */
+	async onModify(file: TFile): Promise<void> {
+		if (!this.enabled || file.extension !== "pdf") return;
+		if (!this.isTracked(file)) return;
+
+		const own = this.ownWrites[file.path];
+		if (own && Date.now() - own < 5000) {
+			delete this.ownWrites[file.path];
+			await this.snapshot(file, "plugin edit");
+			return;
+		}
+
+		const before = this.known[file.path];
+		// newest backup from before this save, the thing to restore if it went bad
+		const previous = (await this.list(file.path))[0] ?? null;
+		let after: PdfInfo | null = null;
+		try {
+			const bytes = await this.app.vault.adapter.readBinary(file.path);
+			after = await pdfInfoFromBytes(bytes);
+		} catch (error) {
+			// broken pdf after a save is the worst case, always warn
+			this.warn(file, "it can't be opened as a PDF anymore", previous);
+			return;
+		}
+
+		if (before && this.plugin.settings.warnOnLoss) {
+			if (after.pages < before.pages) {
+				const lost = before.pages - after.pages;
+				this.warn(file, `${lost} page${lost > 1 ? "s" : ""} went missing (${before.pages} to ${after.pages})`, previous);
+			} else if (before.size > 50000 && after.size < before.size * 0.6) {
+				this.warn(file, `it shrank from ${kb(before.size)} to ${kb(after.size)}`, previous);
+			}
+		}
+		await this.snapshot(file, "after save");
+	}
+
+	// only watch pdfs in the handwritten notes folder or ones we've already snapshotted
+	isTracked(file: TFile): boolean {
+		if (this.hasBaseline[file.path]) return true;
+		const folder = normalizePath(this.plugin.settings.defaultPath).replace(/^\/+/, "");
+		if (folder && folder !== "/" && file.path.indexOf(`${folder}/`) === 0) return true;
+		return false;
+	}
+
+	// sticky notice with restore and history buttons
+	warn(file: TFile, what: string, previous: Snapshot | null): void {
+		const frag = document.createDocumentFragment();
+		const text = frag.createDiv();
+		text.setText(`${file.name} just changed and ${what}. The version before this save is backed up.`);
+		const buttons = frag.createDiv({ cls: "hn-notice-buttons" });
+		const restoreBtn = buttons.createEl("button", { text: "Restore previous" });
+		const historyBtn = buttons.createEl("button", { text: "History" });
+		const notice = new Notice(frag, 0);
+		restoreBtn.onclick = async () => {
+			notice.hide();
+			if (!previous) {
+				new Notice("No backup found for this file");
+				return;
+			}
+			await this.restore(file, previous);
+		};
+		historyBtn.onclick = () => {
+			notice.hide();
+			new SnapshotModal(this.plugin, file).open();
+		};
+	}
+}
+
+function sameBytes(a: ArrayBuffer, b: ArrayBuffer): boolean {
+	if (a.byteLength !== b.byteLength) return false;
+	const x = new Uint8Array(a);
+	const y = new Uint8Array(b);
+	for (let i = 0; i < x.length; i++) {
+		if (x[i] !== y[i]) return false;
+	}
+	return true;
+}
+
+function kb(bytes: number): string {
+	if (bytes > 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+	return `${Math.round(bytes / 1024)} KB`;
+}

@@ -18,6 +18,16 @@ export interface PluginSettings {
 	templatesPath: string;
 	openInNewTab: boolean;
 	createFolderIfNotExists: boolean;
+	// safety net
+	snapshotsEnabled: boolean;
+	snapshotFolder: string;
+	snapshotsPerFile: number;
+	warnOnLoss: boolean;
+	// embeds
+	heightMode: "obsidian" | "fixed" | "fit";
+	fixedHeight: number;
+	maxFitHeight: number;
+	invertInDarkMode: boolean;
 }
 
 export class FileExistsError extends Error {

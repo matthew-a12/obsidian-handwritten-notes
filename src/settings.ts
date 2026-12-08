@@ -33,6 +33,12 @@ export class NotePDFSettingsTab extends PluginSettingTab {
 		new Setting(modal).setName("General").setHeading();
 		this.CollapseEmbedsToggle();
 		this.openInNewTabButton();
+		// EMBEDS
+		new Setting(modal).setName("Embeds").setHeading();
+		this.embedSettings();
+		// SAFETY NET
+		new Setting(modal).setName("Backups").setHeading();
+		this.backupSettings();
 		// Generate new note
 		new Setting(modal).setName("Creation").setHeading();
 		this.createRelativePathToggle();
@@ -45,6 +51,87 @@ export class NotePDFSettingsTab extends PluginSettingTab {
 		await this.createSettingWithOptions();
 	}
 	
+	private embedSettings(): void {
+		const s = this.plugin.settings;
+		new Setting(this.containerEl)
+			.setName("Embed height")
+			.setDesc("A #height= in the link always wins. Fit to pages makes the embed tall enough to show every page, up to the max below.")
+			.addDropdown((dd) =>
+				dd
+					.addOption("obsidian", "Obsidian default")
+					.addOption("fixed", "Fixed height")
+					.addOption("fit", "Fit to pages")
+					.setValue(s.heightMode)
+					.onChange(async (value) => {
+						s.heightMode = value as typeof s.heightMode;
+						await this.plugin.saveSettings();
+						await this.display();
+					}),
+			);
+		if (s.heightMode === "fixed") {
+			this.numberSetting("Fixed height (px)", "", () => s.fixedHeight, (v) => (s.fixedHeight = v));
+		}
+		if (s.heightMode === "fit") {
+			this.numberSetting("Max height when fitting (px)", "", () => s.maxFitHeight, (v) => (s.maxFitHeight = v));
+		}
+		new Setting(this.containerEl)
+			.setName("Invert in dark mode")
+			.setDesc("Invert every handwritten embed in dark mode so black ink on white shows as light ink on dark. Colours keep roughly the same hue. Add #invert to a single embed link to do just that one.")
+			.addToggle((t) =>
+				t.setValue(s.invertInDarkMode).onChange(async (v) => {
+					s.invertInDarkMode = v;
+					await this.plugin.saveSettings();
+				}),
+			);
+	}
+
+	private backupSettings(): void {
+		const s = this.plugin.settings;
+		new Setting(this.containerEl)
+			.setName("Back up handwritten notes")
+			.setDesc(`Copies a PDF before you open it to write, before page edits, and after every save. Kept on this device in the hidden folder below, so they don't sync.`)
+			.addToggle((t) =>
+				t.setValue(s.snapshotsEnabled).onChange(async (v) => {
+					s.snapshotsEnabled = v;
+					await this.plugin.saveSettings();
+				}),
+			);
+		new Setting(this.containerEl)
+			.setName("Warn when pages go missing")
+			.setDesc("After a save, if the PDF lost pages or shrank a lot, show a notice with a restore button.")
+			.addToggle((t) =>
+				t.setValue(s.warnOnLoss).onChange(async (v) => {
+					s.warnOnLoss = v;
+					await this.plugin.saveSettings();
+				}),
+			);
+		this.numberSetting("Backups kept per PDF", "Oldest ones are deleted past this.", () => s.snapshotsPerFile, (v) => (s.snapshotsPerFile = v));
+		new Setting(this.containerEl)
+			.setName("Backup folder")
+			.setDesc("Starts with a dot so Obsidian hides it and sync skips it.")
+			.addText((text) =>
+				text.setValue(s.snapshotFolder).onChange(async (value) => {
+					s.snapshotFolder = value.trim() || ".handwritten-notes-history";
+					await this.plugin.saveSettings();
+				}),
+			);
+	}
+
+	private numberSetting(name: string, desc: string, get: () => number, set: (v: number) => void): void {
+		new Setting(this.containerEl)
+			.setName(name)
+			.setDesc(desc)
+			.addText((text) => {
+				text.inputEl.type = "number";
+				text.setValue(String(get())).onChange(async (value) => {
+					const n = Number(value);
+					if (!Number.isFinite(n) || n <= 0) return;
+					set(Math.round(n));
+					await this.plugin.saveSettings();
+				});
+			});
+	}
+
 	private createFolderIfNotExists(): void {
 		new Setting(this.containerEl)
 			.setName("Create folder if not exists")

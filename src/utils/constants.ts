@@ -17,4 +17,12 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 	templatesPath: DEFAULT_TEMPLATE_DIR,
 	openInNewTab: false,
 	createFolderIfNotExists: true,
+	snapshotsEnabled: true,
+	snapshotFolder: ".handwritten-notes-history",
+	snapshotsPerFile: 20,
+	warnOnLoss: true,
+	heightMode: "fit",
+	fixedHeight: 600,
+	maxFitHeight: 1600,
+	invertInDarkMode: false,
 };

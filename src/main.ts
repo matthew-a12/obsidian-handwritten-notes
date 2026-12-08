@@ -8,11 +8,16 @@ import {
 	Plugin,
 	TFile,
 	type View,
-	normalizePath, sanitizeHTMLToDom,
+	normalizePath, parseLinktext, sanitizeHTMLToDom,
 } from "obsidian";
 
 // Local imports
 import { AppendPageModal } from "./dialogs/AppendPageModal";
+import { PageManagerModal } from "./dialogs/PageManagerModal";
+import { PdfPickerModal, embeddedPdfPaths } from "./dialogs/PdfPickerModal";
+import { SnapshotModal } from "./dialogs/SnapshotModal";
+import { SnapshotManager } from "./safety";
+import { getPdfInfo } from "./utils/pdfInfo";
 import { PDFCreatorModal } from "./dialogs/CreatorModal";
 import { ChooseDestModals } from "./dialogs/PathModals";
 import { TemplateSelectModal } from "./dialogs/TemplateSelectModal";
@@ -31,6 +36,7 @@ import {
 import {
 	appendAddPageButton,
 	appendAnnotateButton,
+	appendToolbarButton,
 	appendPageToPdf,
 	createBinaryFile,
 	fileExists,
@@ -42,6 +48,7 @@ import {
 
 export default class NotePDF extends Plugin {
 	settings: PluginSettings;
+	snapshots: SnapshotManager;
 
 	async quickCreate(dest?: string) {
 		const destFolder = dest ?? (await this.getDestFolder());
@@ -60,6 +67,38 @@ export default class NotePDF extends Plugin {
 	async onload() {
 		await this.loadSettings();
 		this.addSettingTab(new NotePDFSettingsTab(this.app, this));
+		this.snapshots = new SnapshotManager(this);
+
+		// watch every pdf save for missing pages and keep the history going
+		this.registerEvent(
+			this.app.vault.on("modify", (file) => {
+				if (file instanceof TFile && file.extension === "pdf") {
+					this.snapshots.onModify(file);
+				}
+			}),
+		);
+
+		this.addCommand({
+			id: "manage-pages",
+			name: "Manage pages of a PDF (add, delete, reorder)",
+			callback: () => this.pickPdf((file) => new PageManagerModal(this, file).open()),
+		});
+
+		this.addCommand({
+			id: "show-history",
+			name: "Show backups of a PDF and restore one",
+			callback: () => this.pickPdf((file) => new SnapshotModal(this, file).open()),
+		});
+
+		this.addCommand({
+			id: "backup-now",
+			name: "Back up a PDF now",
+			callback: () =>
+				this.pickPdf(async (file) => {
+					const snap = await this.snapshots.snapshot(file, "manual");
+					if (snap) new Notice(`Backed up ${file.name}`);
+				}),
+		});
 
 		/** CREATE FROM MODAL */
 		this.addRibbonIcon("pencil", "Create empty handwritten note", async () => {
@@ -311,130 +350,111 @@ export default class NotePDF extends Plugin {
 		return defaultFolderPath;
 	}
 
-	// Annotation button methods
-	async addAnnotateButton() {
-		// All the views of type markdown
-		const markdownViews = this.app.workspace.getLeavesOfType("markdown");
-		for (const view of markdownViews) {
-			await this.addAnnotateButtonMarkdown(view.view as MarkdownView);
+
+	// pick a pdf, with the ones embedded in the open note at the top
+	pickPdf(onChoose: (file: TFile) => void) {
+		const active = this.app.workspace.getActiveFile();
+		if (active && active.extension === "pdf") {
+			onChoose(active);
+			return;
 		}
-		// pdf views
+		new PdfPickerModal(this.app, embeddedPdfPaths(this.app), onChoose).open();
+	}
+
+	// Annotation button methods, re-run every 100ms to catch newly rendered embeds
+	async addAnnotateButton() {
+		const markdownViews = this.app.workspace.getLeavesOfType("markdown");
+		for (const leaf of markdownViews) {
+			await this.addAnnotateButtonMarkdown(leaf.view as MarkdownView);
+		}
 		const pdfViews = this.app.workspace.getLeavesOfType("pdf");
-		for (const view of pdfViews) {
-			await this.addAnnotateButtonPDF(view.view as View);
+		for (const leaf of pdfViews) {
+			await this.addAnnotateButtonPDF(leaf.view as View);
+		}
+	}
+
+	// buttons shared by embeds and full pdf tabs
+	addPdfButtons(toolbar: HTMLElement, pdfFile: TFile) {
+		appendAnnotateButton(toolbar, async () => {
+			await this.openEmbeddedExternal(pdfFile);
+		});
+		appendToolbarButton(toolbar, "pdf-history-button", "history", "Backups", () => {
+			new SnapshotModal(this, pdfFile).open();
+		});
+		appendToolbarButton(toolbar, "pdf-pages-button", "layout-grid", "Manage pages", () => {
+			new PageManagerModal(this, pdfFile).open();
+		});
+		appendAddPageButton(toolbar, async () => {
+			new TemplateSelectModal(this, async (templateName) => {
+				await this.appendTemplatePage(pdfFile, templateName);
+			}).open();
+		});
+	}
+
+	async appendTemplatePage(pdfFile: TFile, templateName: string) {
+		try {
+			const templatesFolder = await getTemplatesFolder(this);
+			const templatePath = normalizePath(`${templatesFolder}/${templateName}`);
+			if (!(await fileExists(this.app, templatePath))) {
+				new Notice(`Template file not found: ${templateName}`);
+				return;
+			}
+			await this.snapshots.snapshot(pdfFile, "before add page");
+			this.snapshots.markOwnWrite(pdfFile.path);
+			await appendPageToPdf(this.app, pdfFile.path, templatePath);
+		} catch (error) {
+			new Notice(`Error adding page: ${error.message}`);
 		}
 	}
 
 	async addAnnotateButtonPDF(view: View) {
-		// get the
-		const toolbars = view.containerEl.getElementsByClassName("pdf-toolbar");
 		const pdfFile = (view as any).file as TFile | undefined;
+		if (!pdfFile || pdfFile.extension !== "pdf") return;
+		const toolbars = view.containerEl.getElementsByClassName("pdf-toolbar");
 		for (let i = 0; i < toolbars.length; i++) {
-			appendAnnotateButton(toolbars[i] as HTMLElement, () =>
-				//@ts-ignore
-				this.app.commands.executeCommandById("open-with-default-app:open"),
-			);
-			if (pdfFile && pdfFile.extension === "pdf") {
-				appendAddPageButton(toolbars[i] as HTMLElement, async () => {
-					new TemplateSelectModal(this, async (templateName) => {
-						try {
-							const templatesFolder = await getTemplatesFolder(this);
-							const templatePath = normalizePath(
-								`${templatesFolder}/${templateName}`,
-							);
-							
-							// Check if template exists
-							const templateExists = await fileExists(this.app, templatePath);
-							if (!templateExists) {
-								new Notice(`Template file not found: ${templateName}`);
-								return;
-							}
-							
-							// Check if PDF file exists
-							const pdfExists = await fileExists(this.app, pdfFile.path);
-							if (!pdfExists) {
-								new Notice(`PDF file not found: ${pdfFile.path}`);
-								return;
-							}
-							
-							await appendPageToPdf(
-								this.app,
-								pdfFile.path,
-								templatePath,
-							);
-						} catch (error) {
-							new Notice(`Error adding page: ${error.message}`);
-						}
-					}).open();
-				});
-			}
+			const right = toolbars[i].querySelector(".pdf-toolbar-right") as HTMLElement | null;
+			this.addPdfButtons(right ?? (toolbars[i] as HTMLElement), pdfFile);
 		}
+		view.containerEl.toggleClass("hn-invert", this.settings.invertInDarkMode);
+		await this.snapshots.ensureBaseline(pdfFile);
 	}
 
-	async addAnnotateButtonMarkdown(markdownView: View) {
-		// get the html that can be edited
+	async addAnnotateButtonMarkdown(markdownView: MarkdownView) {
 		const markdownContainer = markdownView.containerEl;
+		// the note this embed lives in, for resolving relative links
+		const sourcePath =
+			markdownView.file?.path ?? this.app.workspace.getActiveFile()?.path ?? "";
 
 		const pdfEmbeds = markdownContainer.querySelectorAll(".pdf-embed");
-		// Convert the NodeList to an array
+		for (const embed of Array.from(pdfEmbeds) as HTMLElement[]) {
+			const src = embed.getAttribute("src");
+			if (!src) continue;
+			// split "note.pdf#height=300" into the file and its options,
+			// the old code looked up the whole string so #height= broke the pen button
+			const { path: linkPath, subpath } = parseLinktext(src);
+			const options = parseEmbedOptions(subpath);
+			const pdfFile = this.app.metadataCache.getFirstLinkpathDest(linkPath, sourcePath);
+			if (!pdfFile || pdfFile.extension !== "pdf") continue;
 
-		for (const embed of Array.from(pdfEmbeds)) {
-			const pdfLink = embed.getAttribute("src");
-			const currentNotePath = this.app.workspace.getActiveFile().path;
-			const pdfFile = this.app.metadataCache.getFirstLinkpathDest(
-				pdfLink,
-				currentNotePath,
-			);
-			const rightToolbar = embed.querySelector(".pdf-toolbar-right");
+			const rightToolbar = embed.querySelector(".pdf-toolbar-right") as HTMLElement | null;
 			if (!rightToolbar) continue;
-			appendAnnotateButton(rightToolbar as HTMLElement, async () => {
-				await this.openEmbeddedExternal(pdfFile);
-			});
+			this.addPdfButtons(rightToolbar, pdfFile);
 
-			if (pdfFile && pdfFile.extension === "pdf") {
-				appendAddPageButton(rightToolbar as HTMLElement, async () => {
-					new TemplateSelectModal(this, async (templateName) => {
-						try {
-							const templatesFolder = await getTemplatesFolder(this);
-							const templatePath = normalizePath(
-								`${templatesFolder}/${templateName}`,
-							);
-							
-							// Check if template exists
-							const templateExists = await fileExists(this.app, templatePath);
-							if (!templateExists) {
-								new Notice(`Template file not found: ${templateName}`);
-								return;
-							}
-							
-							// Check if PDF file exists
-							const pdfExists = await fileExists(this.app, pdfFile.path);
-							if (!pdfExists) {
-								new Notice(`PDF file not found: ${pdfFile.path}`);
-								return;
-							}
-							
-							await appendPageToPdf(
-								this.app,
-								pdfFile.path,
-								templatePath,
-							);
-						} catch (error) {
-							new Notice(`Error adding page: ${error.message}`);
-						}
-					}).open();
-				});
-			}
+			const invert = options.invert || this.settings.invertInDarkMode;
+			embed.toggleClass("hn-invert", invert);
+			await this.sizeEmbed(embed, pdfFile, options);
+			await this.snapshots.ensureBaseline(pdfFile);
 
 			// COLLAPSE BUTTON
 			const leftToolbar = embed.querySelector(".pdf-toolbar-left");
 			if (!leftToolbar) continue;
 			const pdfContainer = embed.querySelector(".pdf-container");
+			if (!pdfContainer) continue;
 
 			const hasCollapseButton = embed.querySelector(".pdf-collapse-button");
 			if (hasCollapseButton) continue;
 
-			const collapseButton = new ButtonComponent(rightToolbar as HTMLElement);
+			const collapseButton = new ButtonComponent(rightToolbar);
 			collapseButton.setClass("pdf-collapse-button");
 			collapseButton.setClass("clickable-icon");
 			this.settings.collapseEmbeds
@@ -443,43 +463,53 @@ export default class NotePDF extends Plugin {
 
 			collapseButton.onClick(async () => {
 				const isCollapsed = embed.classList.contains("pdf-embed-collapsed");
-
-				// Toggle the class
-				embed.classList.toggle("pdf-embed-collapsed");
-				pdfContainer.classList.toggle("pdf-container-collapsed");
-
-				// Update the icon and tooltip based on the toggled state
 				if (isCollapsed) {
-					collapseButton.setIcon("double-up-arrow-glyph");
-					collapseButton.setTooltip("Collapse document");
-					embed.toggleClass("pdf-embed-collapsed", false);
-					pdfContainer.toggleClass("pdf-container-collapsed", false);
-					leftToolbar.toggleClass("pdf-toolbar-left-collapsed", false);
+					this.collapseEmbed(embed, pdfContainer, leftToolbar, collapseButton);
 				} else {
-					collapseButton.setIcon("double-down-arrow-glyph"); // Assuming you have an icon named double-up-arrow-glyph for the expanded state
-					collapseButton.setTooltip("Expand document");
-					embed.toggleClass("pdf-embed-collapsed", true);
-					pdfContainer.toggleClass("pdf-container-collapsed", true);
-					leftToolbar.toggleClass("pdf-toolbar-left-collapsed", true);
+					this.expandEmbed(embed, pdfContainer, leftToolbar, collapseButton);
 				}
 			});
-			// ADD NAME to the view
-			// name is the last part of the path without the extension
-			const pdfName = pdfLink.split("/").pop()?.split(".")[0];
-			const pdfNameButton = new ButtonComponent(rightToolbar as HTMLElement);
-			pdfNameButton.buttonEl.addClasses([
-				"pdf-page-numbers",
-				"pdf-name",
-				"clickable-icon",
-			]);
+			// file name button that opens the pdf in a tab
+			const pdfNameButton = new ButtonComponent(rightToolbar);
+			pdfNameButton.buttonEl.addClasses(["pdf-page-numbers", "pdf-name", "clickable-icon"]);
 			const toolbar = embed.querySelector(".pdf-toolbar");
-			pdfNameButton.setButtonText(pdfName);
+			pdfNameButton.setButtonText(pdfFile.basename);
 			pdfNameButton.setTooltip("Open link");
-			toolbar.insertBefore(pdfNameButton.buttonEl, rightToolbar);
+			toolbar?.insertBefore(pdfNameButton.buttonEl, rightToolbar);
 			pdfNameButton.onClick(async () => {
-				await openCreatedFile(this.app, pdfLink, this.settings.openInNewTab);
+				await openCreatedFile(this.app, pdfFile.path, this.settings.openInNewTab);
 			});
 		}
+	}
+
+	/**
+	 * Set the embed's height. A #height= in the link always wins.
+	 * Otherwise use the setting: Obsidian's default, a fixed height,
+	 * or tall enough to show every page (up to a max).
+	 */
+	async sizeEmbed(embed: HTMLElement, pdfFile: TFile, options: EmbedOptions) {
+		if (options.height) return; // obsidian already applied it
+		if (embed.classList.contains("pdf-embed-collapsed")) return;
+		const mode = this.settings.heightMode;
+		if (mode === "obsidian") return;
+		if (mode === "fixed") {
+			embed.style.height = `${this.settings.fixedHeight}px`;
+			return;
+		}
+		const width = embed.clientWidth;
+		if (width === 0) return; // not laid out yet, try again next tick
+		const info = await getPdfInfo(this.app, pdfFile);
+		if (!info) return;
+		const key = `${width}:${pdfFile.stat.mtime}:${this.settings.maxFitHeight}`;
+		if (embed.dataset.hnSized === key) return;
+		const toolbar = embed.querySelector(".pdf-toolbar") as HTMLElement | null;
+		const toolbarHeight = toolbar?.offsetHeight || 40;
+		// pdf.js fits pages to the width, minus a bit of padding, with a gap between pages
+		const pageHeight = (width - 20) * info.ratio;
+		const total = toolbarHeight + info.pages * (pageHeight + 12) + 12;
+		const height = Math.max(200, Math.min(total, this.settings.maxFitHeight));
+		embed.style.height = `${Math.round(height)}px`;
+		embed.dataset.hnSized = key;
 	}
 
 	collapseEmbed(
@@ -501,23 +531,41 @@ export default class NotePDF extends Plugin {
 		leftToolbar: Element,
 		collapseButton: ButtonComponent,
 	) {
-		collapseButton.setIcon("double-down-arrow-glyph"); // Assuming you have an icon named double-up-arrow-glyph for the expanded state
+		collapseButton.setIcon("double-down-arrow-glyph");
 		collapseButton.setTooltip("Expand document");
 		embed.toggleClass("pdf-embed-collapsed", true);
 		pdfContainer.toggleClass("pdf-container-collapsed", true);
 		leftToolbar.toggleClass("pdf-toolbar-left-collapsed", true);
 	}
 
-	// Miscellaneous methods
-	async openEmbeddedExternal(pdfFile: TFile) {
+	// back the pdf up, then hand it to Markup / Preview / the default app
+	async openEmbeddedExternal(pdfFile: TFile | null) {
+		if (!pdfFile) {
+			new Notice("Couldn't find the PDF for this embed");
+			return;
+		}
+		await this.snapshots.snapshot(pdfFile, "before edit");
 		if (Platform.isDesktop) {
-			await (this.app as AppWithDesktopInternalApi).openWithDefaultApp(
-				pdfFile.path,
-			);
+			await (this.app as AppWithDesktopInternalApi).openWithDefaultApp(pdfFile.path);
 		} else {
-			await (this.app.vault.adapter as FileSystemAdapterWithInternalApi).open(
-				pdfFile.path,
-			);
+			await (this.app.vault.adapter as FileSystemAdapterWithInternalApi).open(pdfFile.path);
 		}
 	}
+}
+
+// options after the # in an embed link, e.g. #height=300&invert
+interface EmbedOptions {
+	height: number | null;
+	invert: boolean;
+}
+
+function parseEmbedOptions(subpath: string): EmbedOptions {
+	const options: EmbedOptions = { height: null, invert: false };
+	const raw = (subpath || "").replace(/^#/, "");
+	for (const part of raw.split(/[&#]/)) {
+		const [key, value] = part.split("=");
+		if (key === "height" && value) options.height = Number(value) || null;
+		if (key === "invert") options.invert = true;
+	}
+	return options;
 }
