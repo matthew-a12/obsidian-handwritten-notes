@@ -107,8 +107,7 @@ export class NotePDFSettingsTab extends PluginSettingTab {
 						await this.plugin.saveSettings();
 					}),
 			);
-		this.toggle("Rename with the note", "When you rename a note, rename the handwritten PDFs named after it, and their PNGs.", () => s.renameWithNote, (v) => (s.renameWithNote = v));
-		this.toggle("Save a PNG of each note", "After you write, save a PNG next to the PDF showing everything you've written, for thumbnails, flashcards and sharing.", () => s.previewPng, (v) => (s.previewPng = v));
+		this.toggle("Rename with the note", "When you rename a note, rename the handwritten PDFs named after it.", () => s.renameWithNote, (v) => (s.renameWithNote = v));
 		new Setting(this.containerEl)
 			.setName("Make paper")
 			.setDesc("Ruled, dot or square paper in any spacing, saved to your templates.")

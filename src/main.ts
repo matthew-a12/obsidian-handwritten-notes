@@ -18,7 +18,7 @@ import { SnapshotModal } from "./dialogs/SnapshotModal";
 import { SnapshotManager } from "./safety";
 import { renameEmbeddedPdfs, suggestName, uniquePdfPath } from "./naming";
 import { PaperModal } from "./paper";
-import { addBlankPageLikeLast, lastPageFull, savePreview } from "./preview";
+import { addBlankPageLikeLast, lastPageFull } from "./autopage";
 import { getPdfInfo } from "./utils/pdfInfo";
 import { PDFCreatorModal } from "./dialogs/CreatorModal";
 import WelcomeModal from "./dialogs/WelcomeModal";
@@ -123,7 +123,7 @@ export default class NotePDF extends Plugin {
 			},
 		});
 
-		// after a save made from this device: add a page if needed, refresh the png
+		// after a save made from this device: add a page if the last one is full
 		this.registerEvent(
 			this.app.vault.on("modify", (file) => {
 				if (file instanceof TFile && file.extension === "pdf") this.scheduleAfterSave(file);
@@ -147,16 +147,6 @@ export default class NotePDF extends Plugin {
 			id: "make-paper",
 			name: "Make paper template",
 			callback: () => new PaperModal(this).open(),
-		});
-
-		this.addCommand({
-			id: "save-preview",
-			name: "Save PNG of a note",
-			callback: () =>
-				this.pickPdf(async (file) => {
-					const ok = await savePreview(this.app, file);
-					new Notice(ok ? `Saved ${file.basename}.png` : "Nothing written yet");
-				}),
 		});
 
 		this.addCommand({
@@ -491,10 +481,7 @@ export default class NotePDF extends Plugin {
 			const pages = await addBlankPageLikeLast(this.app, file);
 			this.snapshots.autoAdded[file.path] = pages;
 			new Notice(`${file.basename}: last page was nearly full, added page ${pages}`);
-			// that write fires another save, which refreshes the png
-			return;
 		}
-		if (this.settings.previewPng) await savePreview(this.app, file);
 	}
 
 	// scroll an embed so the last written page is in view, once per version of the file

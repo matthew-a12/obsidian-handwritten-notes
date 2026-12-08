@@ -29,5 +29,4 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 	autoAddPage: true,
 	autoAddThreshold: 0.85,
 	renameWithNote: true,
-	previewPng: true,
 };

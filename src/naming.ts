@@ -76,15 +76,7 @@ export async function renameEmbeddedPdfs(
 		const wanted = `${newBase}${rest}`;
 		let path = normalizePath(`${folder}/${wanted}.pdf`);
 		if (app.vault.getAbstractFileByPath(path)) path = uniquePdfPath(app, folder, wanted);
-		// the png preview next to it, if there is one, follows along
-		const preview = app.vault.getAbstractFileByPath(normalizePath(`${folder}/${name}.png`));
 		await app.fileManager.renameFile(target, path);
-		if (preview instanceof TFile) {
-			const newPreview = path.replace(/\.pdf$/, ".png");
-			if (!app.vault.getAbstractFileByPath(newPreview)) {
-				await app.fileManager.renameFile(preview, newPreview);
-			}
-		}
 		renamed++;
 	}
 	return renamed;
