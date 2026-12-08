@@ -591,12 +591,9 @@ export default class NotePDF extends Plugin {
 		if (view.getMode() === "source") {
 			add("code-2", "Edit link", true, () => this.editEmbedLink(view, embed));
 		}
-		const collapse = add("chevrons-up", "Collapse", true, () => {
-			const collapsed = !embed.classList.contains("pdf-embed-collapsed");
-			this.setCollapsed(embed, pdfContainer, collapse, collapsed);
-			if (!collapsed) this.scheduleRefresh(50);
-		});
-		this.setCollapsed(embed, pdfContainer, collapse, this.settings.collapseEmbeds);
+		// compact embeds never collapse, undo it if an older version left one collapsed
+		embed.removeClass("pdf-embed-collapsed");
+		pdfContainer?.removeClass("pdf-container-collapsed");
 
 		// a tap (not a scroll) on the embed opens the full bar
 		if (!embed.dataset.hnTap) {
