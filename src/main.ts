@@ -3,6 +3,7 @@ import {
 	ButtonComponent,
 	type Editor,
 	MarkdownView,
+	Menu,
 	Notice,
 	Platform,
 	Plugin,
@@ -435,11 +436,31 @@ export default class NotePDF extends Plugin {
 		appendAnnotateButton(toolbar, async () => {
 			await this.openEmbeddedExternal(pdfFile);
 		});
-		appendToolbarButton(toolbar, "pdf-history-button", "history", "Backups", () => {
-			new SnapshotModal(this, pdfFile).open();
-		});
-		appendToolbarButton(toolbar, "pdf-pages-button", "layout-grid", "Manage pages", () => {
-			new PageManagerModal(this, pdfFile).open();
+		// everything else lives in one menu so the toolbar stays short on the ipad
+		appendToolbarButton(toolbar, "pdf-more-button", "more-vertical", "More", () => {
+			const menu = new Menu();
+			menu.addItem((item) =>
+				item.setTitle("Manage pages").setIcon("layout-grid").onClick(() => {
+					new PageManagerModal(this, pdfFile).open();
+				}),
+			);
+			menu.addItem((item) =>
+				item.setTitle("Backups").setIcon("history").onClick(() => {
+					new SnapshotModal(this, pdfFile).open();
+				}),
+			);
+			menu.addItem((item) =>
+				item.setTitle(`Open ${pdfFile.basename}`).setIcon("file-text").onClick(async () => {
+					await openCreatedFile(this.app, pdfFile.path, this.settings.openInNewTab);
+				}),
+			);
+			const button = toolbar.querySelector(".pdf-more-button") as HTMLElement | null;
+			if (button) {
+				const rect = button.getBoundingClientRect();
+				menu.showAtPosition({ x: rect.left, y: rect.bottom });
+			} else {
+				menu.showAtMouseEvent(new MouseEvent("click"));
+			}
 		});
 	}
 
@@ -504,17 +525,6 @@ export default class NotePDF extends Plugin {
 					this.expandEmbed(embed, pdfContainer, leftToolbar, collapseButton);
 				}
 			});
-
-			// file name button that opens the pdf in a tab
-			const pdfNameButton = new ButtonComponent(rightToolbar);
-			pdfNameButton.buttonEl.addClasses(["pdf-page-numbers", "pdf-name", "clickable-icon"]);
-			const toolbar = embed.querySelector(".pdf-toolbar");
-			pdfNameButton.setButtonText(pdfFile.basename);
-			pdfNameButton.setTooltip("Open link");
-			toolbar?.insertBefore(pdfNameButton.buttonEl, rightToolbar);
-			pdfNameButton.onClick(async () => {
-				await openCreatedFile(this.app, pdfFile.path, this.settings.openInNewTab);
-			});
 		}
 	}
 
@@ -560,8 +570,8 @@ export default class NotePDF extends Plugin {
 				if (info.written[i] > 0) last = i;
 			}
 			if (last < 0) {
-				// blank note, show the top third of the first page to write in
-				total = toolbarHeight + gap + pageHeight / 3;
+				// blank note, just a short strip so it doesn't take over the screen
+				total = toolbarHeight + gap + Math.min(pageHeight / 3, 160);
 			} else {
 				const room = 0.05;
 				const partial = Math.min(1, info.written[last] + room) * pageHeight;

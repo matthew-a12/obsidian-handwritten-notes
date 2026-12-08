@@ -16,8 +16,7 @@
 
 /* Touch-friendly toolbar targets on iPad / mobile */
 .is-mobile .pdf-toolbar-right .pdf-annotate-button,
-.is-mobile .pdf-toolbar-right .pdf-history-button,
-.is-mobile .pdf-toolbar-right .pdf-pages-button,
+.is-mobile .pdf-toolbar-right .pdf-more-button,
 .is-mobile .pdf-toolbar-right .pdf-collapse-button {
     min-width: 34px;
     min-height: 34px;
@@ -161,4 +160,10 @@
 }
 .hn-page-buttons button {
     padding: 4px;
+}
+
+/* live preview puts its own edit button in the top right corner of embeds,
+   keep our buttons clear of it */
+.cm-embed-block .pdf-embed .pdf-toolbar {
+    padding-right: 36px;
 }
