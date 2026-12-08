@@ -32,6 +32,7 @@ export interface PluginSettings {
 	compactToolbar: boolean;
 	// quality of life
 	renameWithNote: boolean;
+	writeWith: "markup" | "pencilnotes";
 }
 
 export class FileExistsError extends Error {

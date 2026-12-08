@@ -145,6 +145,19 @@ export class NotePDFSettingsTab extends PluginSettingTab {
 			(v) => (s.renameWithNote = v),
 		);
 		new Setting(this.containerEl)
+			.setName("Write with")
+			.setDesc("On iPad, what the pen opens: Apple's Markup, or the Pencil Notes app (real PencilKit, Done brings you back here).")
+			.addDropdown((dd) =>
+				dd
+					.addOption("markup", "Markup")
+					.addOption("pencilnotes", "Pencil Notes app")
+					.setValue(s.writeWith)
+					.onChange(async (v) => {
+						s.writeWith = v as "markup" | "pencilnotes";
+						await this.plugin.saveSettings();
+					}),
+			);
+		new Setting(this.containerEl)
 			.setName("Make paper")
 			.setDesc("Ruled, dot or square paper in any spacing, saved to your templates.")
 			.addButton((b) =>

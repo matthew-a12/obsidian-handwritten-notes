@@ -28,4 +28,5 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 	scrollToLastPage: true,
 	compactToolbar: true,
 	renameWithNote: true,
+	writeWith: "markup",
 };

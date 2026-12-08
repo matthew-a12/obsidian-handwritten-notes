@@ -802,6 +802,17 @@ export default class NotePDF extends Plugin {
 		}
 		await this.snapshots.snapshot(pdfFile, "before edit");
 		this.snapshots.editedHere[pdfFile.path] = Date.now();
+		if (this.settings.writeWith === "pencilnotes" && Platform.isMobileApp) {
+			// the Pencil Notes app opens the pdf, and its Done button comes back to this note
+			const note = this.app.workspace.getActiveFile();
+			const back = note
+				? `obsidian://open?vault=${encodeURIComponent(this.app.vault.getName())}&file=${encodeURIComponent(note.path)}`
+				: `obsidian://open?vault=${encodeURIComponent(this.app.vault.getName())}`;
+			window.open(
+				`pencilnotes://open?path=${encodeURIComponent(pdfFile.path)}&return=${encodeURIComponent(back)}`,
+			);
+			return;
+		}
 		if (Platform.isDesktop) {
 			await (this.app as AppWithDesktopInternalApi).openWithDefaultApp(pdfFile.path);
 		} else {
