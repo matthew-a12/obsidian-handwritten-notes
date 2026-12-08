@@ -55,11 +55,12 @@ export class NotePDFSettingsTab extends PluginSettingTab {
 		const s = this.plugin.settings;
 		new Setting(this.containerEl)
 			.setName("Embed height")
-			.setDesc("A #height= in the link always wins. Fit to pages makes the embed tall enough to show every page, up to the max below.")
+			.setDesc("A #height= in the link always wins. Fit to writing stops just below the last thing you wrote (scroll for the rest). Fit to pages shows every page. Both stop at the max height below.")
 			.addDropdown((dd) =>
 				dd
 					.addOption("obsidian", "Obsidian default")
 					.addOption("fixed", "Fixed height")
+					.addOption("written", "Fit to writing")
 					.addOption("fit", "Fit to pages")
 					.setValue(s.heightMode)
 					.onChange(async (value) => {
@@ -71,8 +72,8 @@ export class NotePDFSettingsTab extends PluginSettingTab {
 		if (s.heightMode === "fixed") {
 			this.numberSetting("Fixed height (px)", "", () => s.fixedHeight, (v) => (s.fixedHeight = v));
 		}
-		if (s.heightMode === "fit") {
-			this.numberSetting("Max height when fitting (px)", "", () => s.maxFitHeight, (v) => (s.maxFitHeight = v));
+		if (s.heightMode === "fit" || s.heightMode === "written") {
+			this.numberSetting("Max height (px)", "", () => s.maxFitHeight, (v) => (s.maxFitHeight = v));
 		}
 		new Setting(this.containerEl)
 			.setName("Invert in dark mode")

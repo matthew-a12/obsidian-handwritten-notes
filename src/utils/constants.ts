@@ -21,7 +21,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 	snapshotFolder: ".handwritten-notes-history",
 	snapshotsPerFile: 20,
 	warnOnLoss: true,
-	heightMode: "fit",
+	heightMode: "written",
 	fixedHeight: 600,
 	maxFitHeight: 1600,
 	invertInDarkMode: false,

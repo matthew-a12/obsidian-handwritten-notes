@@ -400,8 +400,25 @@ export default class NotePDF extends Plugin {
 		const toolbarHeight = toolbar?.offsetHeight || 40;
 		// pdf.js fits pages to the width, minus a bit of padding, with a gap between pages
 		const pageHeight = (width - 20) * info.ratio;
-		const total = toolbarHeight + info.pages * (pageHeight + 12) + 12;
-		const height = Math.max(200, Math.min(total, this.settings.maxFitHeight));
+		const gap = 12;
+		let total = toolbarHeight + info.pages * (pageHeight + gap) + gap;
+		if (mode === "written") {
+			// last page with anything on it
+			let last = -1;
+			for (let i = 0; i < info.written.length; i++) {
+				if (info.written[i] > 0) last = i;
+			}
+			if (last < 0) {
+				// blank note, show the top third of the first page to write in
+				total = toolbarHeight + gap + pageHeight / 3;
+			} else {
+				// full pages before it, then that page down to the writing plus a little room
+				const room = 0.05;
+				const partial = Math.min(1, info.written[last] + room) * pageHeight;
+				total = toolbarHeight + gap + last * (pageHeight + gap) + partial;
+			}
+		}
+		const height = Math.max(150, Math.min(total, this.settings.maxFitHeight));
 		embed.style.height = `${Math.round(height)}px`;
 		embed.dataset.hnSized = key;
 	}

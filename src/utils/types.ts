@@ -24,7 +24,7 @@ export interface PluginSettings {
 	snapshotsPerFile: number;
 	warnOnLoss: boolean;
 	// embeds
-	heightMode: "obsidian" | "fixed" | "fit";
+	heightMode: "obsidian" | "fixed" | "fit" | "written";
 	fixedHeight: number;
 	maxFitHeight: number;
 	invertInDarkMode: boolean;
