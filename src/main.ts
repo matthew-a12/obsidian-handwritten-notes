@@ -11,6 +11,7 @@ import {
 	type View,
 	normalizePath,
 	parseLinktext,
+	setIcon,
 	sanitizeHTMLToDom,
 } from "obsidian";
 
@@ -212,6 +213,11 @@ export default class NotePDF extends Plugin {
 		this.registerEvent(this.app.workspace.on("active-leaf-change", () => this.scheduleRefresh(100)));
 		this.registerEvent(this.app.workspace.on("file-open", () => this.scheduleRefresh(150)));
 		this.registerDomEvent(window, "resize", () => this.scheduleRefresh(200));
+		// tapping anywhere outside an open embed bar closes it
+		this.registerDomEvent(document, "pointerdown", (e) => {
+			const target = e.target as HTMLElement | null;
+			this.closeAllBars(target?.closest(".pdf-embed") ?? undefined);
+		});
 		// a pdf saved from markup should resize its embeds right away
 		this.registerEvent(
 			this.app.vault.on("modify", (file) => {
@@ -247,6 +253,7 @@ export default class NotePDF extends Plugin {
 		const selectors = [
 			".pdf-annotate-button",
 			".pdf-more-button",
+			".hn-bar",
 			".pdf-collapse-button",
 		];
 		for (const sel of selectors) {
@@ -436,7 +443,7 @@ export default class NotePDF extends Plugin {
 	}
 
 	// buttons shared by embeds and full pdf tabs
-	addPdfButtons(toolbar: HTMLElement, pdfFile: TFile) {
+	addPdfButtons(toolbar: HTMLElement, pdfFile: TFile, view?: MarkdownView) {
 		appendAnnotateButton(toolbar, async () => {
 			await this.openEmbeddedExternal(pdfFile);
 		});
@@ -458,6 +465,14 @@ export default class NotePDF extends Plugin {
 					await openCreatedFile(this.app, pdfFile.path, this.settings.openInNewTab);
 				}),
 			);
+			if (view && view.getMode() === "source") {
+				menu.addItem((item) =>
+					item.setTitle("Edit link").setIcon("code-2").onClick(() => {
+						const embed = toolbar.closest(".pdf-embed") as HTMLElement | null;
+						if (embed) this.editEmbedLink(view, embed);
+					}),
+				);
+			}
 			const button = toolbar.querySelector(".pdf-more-button") as HTMLElement | null;
 			if (button) {
 				const rect = button.getBoundingClientRect();
@@ -494,14 +509,23 @@ export default class NotePDF extends Plugin {
 			const pdfFile = this.app.metadataCache.getFirstLinkpathDest(linkPath, sourcePath);
 			if (!pdfFile || pdfFile.extension !== "pdf") continue;
 
-			const rightToolbar = embed.querySelector(".pdf-toolbar-right") as HTMLElement | null;
-			if (!rightToolbar) continue;
-			this.addPdfButtons(rightToolbar, pdfFile);
-
 			const invert =
 				options.invert !== null ? options.invert : this.settings.invertInDarkMode;
 			embed.toggleClass("hn-invert", invert);
 			embed.toggleClass("hn-compact", this.settings.compactToolbar);
+
+			if (this.settings.compactToolbar) {
+				this.buildCompactBar(embed, pdfFile, markdownView);
+				await this.sizeEmbed(embed, pdfFile, options);
+				await this.scrollToWriting(embed, pdfFile);
+				await this.snapshots.ensureBaseline(pdfFile);
+				continue;
+			}
+			embed.querySelector(".hn-bar")?.remove();
+
+			const rightToolbar = embed.querySelector(".pdf-toolbar-right") as HTMLElement | null;
+			if (!rightToolbar) continue;
+			this.addPdfButtons(rightToolbar, pdfFile, markdownView);
 			await this.sizeEmbed(embed, pdfFile, options);
 			await this.scrollToWriting(embed, pdfFile);
 			await this.snapshots.ensureBaseline(pdfFile);
@@ -531,6 +555,111 @@ export default class NotePDF extends Plugin {
 				}
 			});
 		}
+	}
+
+	/**
+	 * Our own control bar for compact embeds, floating in the top right.
+	 * Normally it's just the pen. Tap the embed and it opens up with
+	 * every control and a label on each. Tap anywhere else to close it.
+	 */
+	buildCompactBar(embed: HTMLElement, pdfFile: TFile, view: MarkdownView) {
+		const existing = embed.querySelector(".hn-bar") as HTMLElement | null;
+		if (existing && existing.dataset.path === pdfFile.path) return;
+		existing?.remove();
+
+		const bar = embed.createDiv({ cls: "hn-bar" });
+		bar.dataset.path = pdfFile.path;
+		const pdfContainer = embed.querySelector(".pdf-container");
+
+		const add = (icon: string, label: string, extra: boolean, action: () => void) => {
+			const btn = bar.createEl("button", { cls: `hn-bar-button${extra ? " hn-extra" : ""}`, attr: { "aria-label": label } });
+			setIcon(btn.createSpan({ cls: "hn-bar-icon" }), icon);
+			btn.createSpan({ cls: "hn-bar-label", text: label });
+			btn.addEventListener("click", (event) => {
+				event.preventDefault();
+				event.stopPropagation();
+				embed.removeClass("hn-active");
+				action();
+			});
+			return btn;
+		};
+
+		add("pen-tool", "Write", false, () => this.openEmbeddedExternal(pdfFile));
+		add("layout-grid", "Pages", true, () => new PageManagerModal(this, pdfFile).open());
+		add("history", "Backups", true, () => new SnapshotModal(this, pdfFile).open());
+		add("file-text", "Open", true, () => openCreatedFile(this.app, pdfFile.path, this.settings.openInNewTab));
+		if (view.getMode() === "source") {
+			add("code-2", "Edit link", true, () => this.editEmbedLink(view, embed));
+		}
+		const collapse = add("chevrons-up", "Collapse", true, () => {
+			const collapsed = !embed.classList.contains("pdf-embed-collapsed");
+			this.setCollapsed(embed, pdfContainer, collapse, collapsed);
+			if (!collapsed) this.scheduleRefresh(50);
+		});
+		this.setCollapsed(embed, pdfContainer, collapse, this.settings.collapseEmbeds);
+
+		// a tap (not a scroll) on the embed opens the full bar
+		if (!embed.dataset.hnTap) {
+			embed.dataset.hnTap = "1";
+			let downX = 0;
+			let downY = 0;
+			let downAt = 0;
+			embed.addEventListener("pointerdown", (e) => {
+				downX = e.clientX;
+				downY = e.clientY;
+				downAt = Date.now();
+			}, true);
+			embed.addEventListener("pointerup", (e) => {
+				if ((e.target as HTMLElement).closest(".hn-bar")) return;
+				const moved = Math.abs(e.clientX - downX) + Math.abs(e.clientY - downY);
+				if (moved > 10 || Date.now() - downAt > 500) return;
+				const open = !embed.classList.contains("hn-active");
+				this.closeAllBars();
+				embed.toggleClass("hn-active", open);
+			}, true);
+		}
+	}
+
+	closeAllBars(except?: Element) {
+		document.querySelectorAll(".pdf-embed.hn-active").forEach((el) => {
+			if (el !== except) el.removeClass("hn-active");
+		});
+	}
+
+	setCollapsed(embed: HTMLElement, pdfContainer: Element | null, button: HTMLElement, collapsed: boolean) {
+		embed.toggleClass("pdf-embed-collapsed", collapsed);
+		pdfContainer?.toggleClass("pdf-container-collapsed", collapsed);
+		const icon = button.querySelector(".hn-bar-icon") as HTMLElement | null;
+		if (icon) setIcon(icon, collapsed ? "chevrons-down" : "chevrons-up");
+		const label = button.querySelector(".hn-bar-label");
+		if (label) label.setText(collapsed ? "Expand" : "Collapse");
+		button.setAttr("aria-label", collapsed ? "Expand" : "Collapse");
+	}
+
+	/**
+	 * Put the cursor on the embed's ![[...]] line and select it, like
+	 * Obsidian's own </> button, which doesn't work over a pdf on the ipad.
+	 */
+	editEmbedLink(view: MarkdownView, embed: HTMLElement) {
+		const cm = (view.editor as any).cm;
+		if (!cm || typeof cm.posAtDOM !== "function") {
+			new Notice("Switch to editing mode to edit the link");
+			return;
+		}
+		const block = (embed.closest(".cm-embed-block") as HTMLElement | null) ?? embed;
+		let offset: number;
+		try {
+			offset = cm.posAtDOM(block);
+		} catch (error) {
+			new Notice("Couldn't find this embed in the note");
+			return;
+		}
+		const editor = view.editor;
+		const pos = editor.offsetToPos(offset);
+		const lineText = editor.getLine(pos.line);
+		editor.focus();
+		editor.setSelection({ line: pos.line, ch: 0 }, { line: pos.line, ch: lineText.length });
+		editor.scrollIntoView({ from: { line: pos.line, ch: 0 }, to: { line: pos.line, ch: 0 } }, true);
 	}
 
 	/**

@@ -168,45 +168,77 @@
     max-height: none !important;
 }
 
-/* compact toolbar: no grey forehead, just a small floating pill of our buttons */
+/* compact embeds: obsidian's pdf toolbar is hidden, our own bar floats in the corner */
 .pdf-embed.hn-compact {
     position: relative;
 }
 .pdf-embed.hn-compact .pdf-toolbar {
+    display: none !important;
+}
+.pdf-embed.hn-compact .pdf-container {
+    height: 100%;
+}
+.hn-bar {
     position: absolute;
     top: 6px;
     right: 6px;
     z-index: 5;
-    height: auto;
-    min-height: 0;
-    padding: 2px;
-    border: none;
-    border-radius: 8px;
-    background: var(--background-primary);
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15);
-}
-/* clear of live preview's own edit button in the corner */
-.cm-embed-block .pdf-embed.hn-compact .pdf-toolbar {
-    right: 44px;
-}
-.pdf-embed.hn-compact .pdf-toolbar > *:not(.pdf-toolbar-right),
-.pdf-embed.hn-compact .pdf-toolbar-right > *:not(.pdf-annotate-button):not(.pdf-more-button):not(.pdf-collapse-button) {
-    display: none !important;
-}
-.pdf-embed.hn-compact .pdf-toolbar-right {
     display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     gap: 2px;
+    padding: 3px;
+    border-radius: 10px;
+    background: var(--background-primary);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
 }
-.pdf-embed.hn-compact .pdf-toolbar-right .clickable-icon {
-    float: none;
+/* clear of live preview's own edit button in the corner on desktop */
+.cm-embed-block .hn-bar {
+    right: 40px;
 }
-/* collapsed, the pill becomes a slim bar so the embed still has a size */
-.pdf-embed.hn-compact.pdf-embed-collapsed .pdf-toolbar {
+.hn-bar-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 34px;
+    min-height: 34px;
+    padding: 4px 8px;
+    border: none;
+    box-shadow: none;
+    background: transparent;
+    color: var(--icon-color);
+    border-radius: 7px;
+    cursor: pointer;
+}
+.hn-bar-button:hover {
+    background: var(--background-modifier-hover);
+}
+.hn-bar-icon {
+    display: inline-flex;
+}
+/* closed: just the pen, no labels */
+.hn-bar .hn-extra,
+.hn-bar .hn-bar-label {
+    display: none;
+}
+/* tapped: every control, each with a label */
+.pdf-embed.hn-active {
+    outline: 2px solid var(--interactive-accent);
+    outline-offset: -2px;
+}
+.pdf-embed.hn-active .hn-bar .hn-extra {
+    display: inline-flex;
+}
+.pdf-embed.hn-active .hn-bar .hn-bar-label {
+    display: inline;
+    font-size: var(--font-ui-small);
+}
+/* collapsed: the bar sits in a slim strip so the embed keeps a size */
+.pdf-embed.hn-compact.pdf-embed-collapsed {
+    min-height: 44px;
+}
+.pdf-embed.hn-compact.pdf-embed-collapsed .hn-bar {
     position: static;
     box-shadow: none;
     background: transparent;
-    justify-content: flex-end;
-}
-.pdf-embed.hn-compact .pdf-container {
-    height: 100%;
 }
