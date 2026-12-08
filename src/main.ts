@@ -240,10 +240,8 @@ export default class NotePDF extends Plugin {
 		// Remove injected toolbar buttons from open views
 		const selectors = [
 			".pdf-annotate-button",
-			".pdf-history-button",
-			".pdf-pages-button",
+			".pdf-more-button",
 			".pdf-collapse-button",
-			".pdf-name",
 		];
 		for (const sel of selectors) {
 			document.querySelectorAll(sel).forEach((el) => el.remove());
