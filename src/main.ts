@@ -16,6 +16,9 @@ import { PageManagerModal } from "./dialogs/PageManagerModal";
 import { PdfPickerModal, embeddedPdfPaths } from "./dialogs/PdfPickerModal";
 import { SnapshotModal } from "./dialogs/SnapshotModal";
 import { SnapshotManager } from "./safety";
+import { renameEmbeddedPdfs, suggestName, uniquePdfPath } from "./naming";
+import { PaperModal } from "./paper";
+import { addBlankPageLikeLast, lastPageFull, savePreview } from "./preview";
 import { getPdfInfo } from "./utils/pdfInfo";
 import { PDFCreatorModal } from "./dialogs/CreatorModal";
 import WelcomeModal from "./dialogs/WelcomeModal";
@@ -45,12 +48,13 @@ export default class NotePDF extends Plugin {
 	settings: PluginSettings;
 	snapshots: SnapshotManager;
 
-	async quickCreate(dest?: string) {
+	async quickCreate(dest?: string, editor?: Editor) {
 		const destFolder = dest ?? (await this.getDestFolder());
-		// Parent file + note + timestamp in date format with time
-		const fileName = `${this.app.workspace.getActiveFile()?.basename}-note-${
-			new Date().toISOString().split("T")[0]
-		}-${new Date().getHours()}-${new Date().getMinutes()}-${new Date().getSeconds()}`;
+		// "<note> - <heading>", numbered if it's taken
+		const fileName = uniquePdfPath(this.app, destFolder, suggestName(this.app, editor))
+			.split("/")
+			.pop()
+			?.replace(/\.pdf$/, "") ?? suggestName(this.app, editor);
 		return await this.createPDF(
 			fileName,
 			destFolder,
@@ -80,7 +84,7 @@ export default class NotePDF extends Plugin {
 			id: "quick-create-embed",
 			name: "Insert note",
 			editorCallback: async (editor: Editor) => {
-				const filePath = await this.quickCreate();
+				const filePath = await this.quickCreate(undefined, editor);
 				editor.replaceSelection(`![[${filePath}]]`);
 			},
 		});
@@ -89,7 +93,7 @@ export default class NotePDF extends Plugin {
 			id: "quick-create-embed-open",
 			name: "Insert note and start writing",
 			editorCallback: async (editor: Editor) => {
-				const filePath = await this.quickCreate();
+				const filePath = await this.quickCreate(undefined, editor);
 				editor.replaceSelection(`![[${filePath}]]`);
 				const pdfFile = this.app.vault.getAbstractFileByPath(filePath);
 				if (!(pdfFile instanceof TFile)) return;
@@ -104,6 +108,7 @@ export default class NotePDF extends Plugin {
 				const filePath = await this.createPDFwithModal({
 					chooseDest: true,
 					inEditor: true,
+					editor,
 				});
 				editor.replaceSelection(`![[${filePath}]]`);
 			},
@@ -116,6 +121,42 @@ export default class NotePDF extends Plugin {
 				const filePath = await this.createPDFwithModal({ chooseDest: true });
 				await openCreatedFile(this.app, filePath, this.settings.openInNewTab);
 			},
+		});
+
+		// after a save made from this device: add a page if needed, refresh the png
+		this.registerEvent(
+			this.app.vault.on("modify", (file) => {
+				if (file instanceof TFile && file.extension === "pdf") this.scheduleAfterSave(file);
+			}),
+		);
+
+		// rename a note's handwritten pdfs along with it
+		this.registerEvent(
+			this.app.vault.on("rename", (file, oldPath) => {
+				if (!this.settings.renameWithNote) return;
+				if (!(file instanceof TFile) || file.extension !== "md") return;
+				// give the metadata cache a moment to settle
+				window.setTimeout(async () => {
+					const n = await renameEmbeddedPdfs(this.app, file, oldPath);
+					if (n > 0) new Notice(`Renamed ${n} handwritten note${n > 1 ? "s" : ""} to match`);
+				}, 1000);
+			}),
+		);
+
+		this.addCommand({
+			id: "make-paper",
+			name: "Make paper template",
+			callback: () => new PaperModal(this).open(),
+		});
+
+		this.addCommand({
+			id: "save-preview",
+			name: "Save PNG of a note",
+			callback: () =>
+				this.pickPdf(async (file) => {
+					const ok = await savePreview(this.app, file);
+					new Notice(ok ? `Saved ${file.basename}.png` : "Nothing written yet");
+				}),
 		});
 
 		this.addCommand({
@@ -163,11 +204,12 @@ export default class NotePDF extends Plugin {
 	async createPDFwithModal(options: {
 		chooseDest?: boolean;
 		inEditor?: boolean;
+		editor?: Editor;
 	}): Promise<string> {
 		const { chooseDest = false, inEditor = false } = options;
 		const templatesFolder = await getTemplatesFolder(this);
 		return new Promise<string>((resolve, reject) => {
-			new PDFCreatorModal(
+			const modal = new PDFCreatorModal(
 				this,
 				templatesFolder,
 				async (result) => {
@@ -196,7 +238,9 @@ export default class NotePDF extends Plugin {
 				},
 				chooseDest,
 				inEditor,
-			).open();
+			);
+			modal.result.name = suggestName(this.app, options.editor);
+			modal.open();
 		});
 	}
 
@@ -337,6 +381,7 @@ export default class NotePDF extends Plugin {
 			const invert = options.invert || this.settings.invertInDarkMode;
 			embed.toggleClass("hn-invert", invert);
 			await this.sizeEmbed(embed, pdfFile, options);
+			await this.scrollToWriting(embed, pdfFile);
 			await this.snapshots.ensureBaseline(pdfFile);
 
 			// COLLAPSE BUTTON
@@ -423,6 +468,59 @@ export default class NotePDF extends Plugin {
 		embed.dataset.hnSized = key;
 	}
 
+	afterSaveTimers: { [path: string]: number } = {};
+
+	// wait for the editor to finish writing, then run afterSave once
+	scheduleAfterSave(file: TFile) {
+		const when = this.snapshots.editedHere[file.path];
+		// only on the device that did the editing, so a synced copy doesn't also add pages
+		if (!when || Date.now() - when > 3 * 60 * 60 * 1000) return;
+		window.clearTimeout(this.afterSaveTimers[file.path]);
+		this.afterSaveTimers[file.path] = window.setTimeout(() => {
+			delete this.afterSaveTimers[file.path];
+			this.afterSave(file).catch((error) => console.error("Handwritten notes:", error));
+		}, 4000);
+	}
+
+	async afterSave(file: TFile) {
+		const info = await getPdfInfo(this.app, file);
+		if (!info) return;
+		if (this.settings.autoAddPage && lastPageFull(info, this.settings.autoAddThreshold)) {
+			await this.snapshots.snapshot(file, "before add page");
+			this.snapshots.markOwnWrite(file.path);
+			const pages = await addBlankPageLikeLast(this.app, file);
+			this.snapshots.autoAdded[file.path] = pages;
+			new Notice(`${file.basename}: last page was nearly full, added page ${pages}`);
+			// that write fires another save, which refreshes the png
+			return;
+		}
+		if (this.settings.previewPng) await savePreview(this.app, file);
+	}
+
+	// scroll an embed so the last written page is in view, once per version of the file
+	async scrollToWriting(embed: HTMLElement, pdfFile: TFile) {
+		if (!this.settings.scrollToLastPage) return;
+		const key = `${pdfFile.stat.mtime}`;
+		if (embed.dataset.hnScrolled === key) return;
+		const info = await getPdfInfo(this.app, pdfFile);
+		if (!info) return;
+		let last = -1;
+		for (let i = 0; i < info.written.length; i++) if (info.written[i] > 0) last = i;
+		if (last <= 0) {
+			embed.dataset.hnScrolled = key;
+			return;
+		}
+		const scroller = embed.querySelector(".pdf-viewer-container") as HTMLElement | null;
+		const pages = embed.querySelectorAll(".pdf-viewer .page");
+		const target = pages[last] as HTMLElement | undefined;
+		// pages aren't laid out yet, try again on the next tick
+		if (!scroller || !target || target.offsetHeight === 0) return;
+		// put the bottom of the writing near the bottom of the embed
+		const writingBottom = target.offsetTop + info.written[last] * target.offsetHeight;
+		scroller.scrollTop = Math.max(0, writingBottom - scroller.clientHeight + 40);
+		embed.dataset.hnScrolled = key;
+	}
+
 	collapseEmbed(
 		embed: Element,
 		pdfContainer: Element,
@@ -456,6 +554,7 @@ export default class NotePDF extends Plugin {
 			return;
 		}
 		await this.snapshots.snapshot(pdfFile, "before edit");
+		this.snapshots.editedHere[pdfFile.path] = Date.now();
 		if (Platform.isDesktop) {
 			await (this.app as AppWithDesktopInternalApi).openWithDefaultApp(pdfFile.path);
 		} else {

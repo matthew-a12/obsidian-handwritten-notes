@@ -25,4 +25,9 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 	fixedHeight: 600,
 	maxFitHeight: 1600,
 	invertInDarkMode: false,
+	scrollToLastPage: true,
+	autoAddPage: true,
+	autoAddThreshold: 0.85,
+	renameWithNote: true,
+	previewPng: true,
 };

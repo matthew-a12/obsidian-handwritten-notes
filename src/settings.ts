@@ -16,6 +16,7 @@ import {
 import type { AppWithDesktopInternalApi } from "./utils/helpers";
 
 import type NotePDF from "./main";
+import { PaperModal } from "./paper";
 import { getTemplatesFolder, initTemplatesFolder } from "./utils/utils";
 
 export class NotePDFSettingsTab extends PluginSettingTab {
@@ -36,6 +37,9 @@ export class NotePDFSettingsTab extends PluginSettingTab {
 		// EMBEDS
 		new Setting(modal).setName("Embeds").setHeading();
 		this.embedSettings();
+		// WRITING
+		new Setting(modal).setName("Writing").setHeading();
+		this.writingSettings();
 		// SAFETY NET
 		new Setting(modal).setName("Backups").setHeading();
 		this.backupSettings();
@@ -75,12 +79,49 @@ export class NotePDFSettingsTab extends PluginSettingTab {
 		if (s.heightMode === "fit" || s.heightMode === "written") {
 			this.numberSetting("Max height (px)", "", () => s.maxFitHeight, (v) => (s.maxFitHeight = v));
 		}
+		this.toggle("Scroll to your writing", "If an embed can't show everything, scroll it so your latest writing is in view.", () => s.scrollToLastPage, (v) => (s.scrollToLastPage = v));
 		new Setting(this.containerEl)
 			.setName("Invert in dark mode")
 			.setDesc("Invert every handwritten embed in dark mode so black ink on white shows as light ink on dark. Colours keep roughly the same hue. Add #invert to a single embed link to do just that one.")
 			.addToggle((t) =>
 				t.setValue(s.invertInDarkMode).onChange(async (v) => {
 					s.invertInDarkMode = v;
+					await this.plugin.saveSettings();
+				}),
+			);
+	}
+
+	private writingSettings(): void {
+		const s = this.plugin.settings;
+		this.toggle("Add a page when the last one is full", "After you save, if your writing reaches near the bottom of the last page, add a blank page that matches it.", () => s.autoAddPage, (v) => (s.autoAddPage = v));
+		new Setting(this.containerEl)
+			.setName("How full counts as full")
+			.setDesc("How far down the last page your writing has to go, in percent.")
+			.addSlider((sl) =>
+				sl
+					.setLimits(50, 100, 5)
+					.setValue(Math.round(s.autoAddThreshold * 100))
+					.setDynamicTooltip()
+					.onChange(async (v) => {
+						s.autoAddThreshold = v / 100;
+						await this.plugin.saveSettings();
+					}),
+			);
+		this.toggle("Rename with the note", "When you rename a note, rename the handwritten PDFs named after it, and their PNGs.", () => s.renameWithNote, (v) => (s.renameWithNote = v));
+		this.toggle("Save a PNG of each note", "After you write, save a PNG next to the PDF showing everything you've written, for thumbnails, flashcards and sharing.", () => s.previewPng, (v) => (s.previewPng = v));
+		new Setting(this.containerEl)
+			.setName("Make paper")
+			.setDesc("Ruled, dot or square paper in any spacing, saved to your templates.")
+			.addButton((b) => b.setButtonText("Make paper").onClick(() => new PaperModal(this.plugin).open()));
+	}
+
+	private toggle(name: string, desc: string, get: () => boolean, set: (v: boolean) => void): void {
+		new Setting(this.containerEl)
+			.setName(name)
+			.setDesc(desc)
+			.addToggle((t) =>
+				t.setValue(get()).onChange(async (v) => {
+					set(v);
 					await this.plugin.saveSettings();
 				}),
 			);

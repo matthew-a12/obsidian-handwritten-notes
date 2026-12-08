@@ -28,6 +28,12 @@ export interface PluginSettings {
 	fixedHeight: number;
 	maxFitHeight: number;
 	invertInDarkMode: boolean;
+	scrollToLastPage: boolean;
+	// quality of life
+	autoAddPage: boolean;
+	autoAddThreshold: number; // 0 to 1, how full the last page must be
+	renameWithNote: boolean;
+	previewPng: boolean;
 }
 
 export class FileExistsError extends Error {

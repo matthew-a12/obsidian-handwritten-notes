@@ -53,6 +53,10 @@ export class SnapshotManager {
 	ownWrites: { [path: string]: number } = {};
 	// files that already have at least one snapshot
 	hasBaseline: { [path: string]: boolean } = {};
+	// files opened with the pen on this device, and when
+	editedHere: { [path: string]: number } = {};
+	// page count right after we auto added a blank page
+	autoAdded: { [path: string]: number } = {};
 
 	constructor(plugin: NotePDF) {
 		this.plugin = plugin;
@@ -177,6 +181,7 @@ export class SnapshotManager {
 		await this.snapshot(file, "before restore");
 		const bytes = await this.app.vault.adapter.readBinary(snap.path);
 		this.markOwnWrite(file.path);
+		this.editedHere[file.path] = Date.now();
 		await this.app.vault.modifyBinary(file, bytes);
 		this.known[file.path] = await pdfInfoFromBytes(bytes);
 		new Notice(`Restored ${file.name} (${snap.pages} pages)`);
@@ -211,7 +216,11 @@ export class SnapshotManager {
 			return;
 		}
 
-		if (before && this.plugin.settings.warnOnLoss) {
+		// an editor that still had the file open can save over our auto added blank
+		// page, that's not a real loss
+		const autoAddedLost = this.autoAdded[file.path] === before?.pages && after.pages === before.pages - 1;
+		delete this.autoAdded[file.path];
+		if (before && this.plugin.settings.warnOnLoss && !autoAddedLost) {
 			if (after.pages < before.pages) {
 				const lost = before.pages - after.pages;
 				this.warn(file, `${lost} page${lost > 1 ? "s" : ""} went missing (${before.pages} to ${after.pages})`, previous);

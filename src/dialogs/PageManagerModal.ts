@@ -263,6 +263,7 @@ export class PageManagerModal extends Modal {
 			// back up first, then write
 			await this.plugin.snapshots.snapshot(this.file, "before page edit");
 			this.plugin.snapshots.markOwnWrite(this.file.path);
+			this.plugin.snapshots.editedHere[this.file.path] = Date.now();
 			await this.app.vault.modifyBinary(this.file, newBytes);
 			new Notice(`Saved ${this.items.length} pages in ${this.file.name}`);
 			this.close();
